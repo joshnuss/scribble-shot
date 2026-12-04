@@ -96,7 +96,7 @@
         gap: 5px;
       }
       .stage {
-        height: 454px;
+        height: 560px;
         position: relative;
         background: #202020;
         border: 1px solid #494949;
@@ -107,6 +107,14 @@
         --green: #6db33f;
         --edge: #484848;
         --panel: #353535;
+      }
+      .stage[data-screen="desktop"] {
+        padding: 32px;
+      }
+      .stage > .editor {
+        border: 1px solid #666;
+        border-radius: 8px;
+        overflow: hidden;
       }
       .workspace {
         height: 100%;
@@ -138,7 +146,8 @@
         box-shadow: 0 6px 24px #0006;
       }
       .dialog button,
-      .editor > .header button {
+      .editor > .header button,
+      .editor-actions button {
         white-space: nowrap;
         flex-shrink: 0;
       }
@@ -194,6 +203,25 @@
         align-items: center;
         gap: 17px;
         padding: 0 4px;
+      }
+      .window-controls {
+        display: flex;
+        gap: 6px;
+        margin-left: auto;
+      }
+      .window-controls span {
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+      }
+      .window-controls span:last-child {
+        background: #454545;
+        border-radius: 50%;
+      }
+      .window-controls .icon {
+        width: 14px;
+        height: 14px;
       }
       .dialog-body {
         padding: 24px;
@@ -317,6 +345,28 @@
       }
       .offline .dot {
         background: #d3ac64;
+      }
+      .session-bar {
+        display: flex;
+        flex-wrap: wrap;
+        background: #292929;
+        border-bottom: 1px solid #444;
+      }
+      .session-bar > .tabs {
+        flex: 1 1 280px;
+        min-width: 0;
+        border-bottom: 0;
+      }
+      .editor-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 4px 6px;
+        margin-left: auto;
+      }
+      .editor-actions button {
+        padding: 7px 9px;
+        font-size: 12px;
       }
       .tabs {
         display: flex;
@@ -469,26 +519,72 @@
         margin-top: 4px;
       }
       .tablet-wrap {
-        padding: 12px;
+        padding: 32px;
         height: 100%;
         background: #252525;
       }
+      .tablet-device {
+        position: relative;
+        height: 100%;
+        max-width: 960px;
+        margin: auto;
+        padding: 24px 14px 14px;
+        background: #111;
+        border: 1px solid #686868;
+        border-radius: 28px;
+      }
+      .tablet-device:before {
+        content: "";
+        position: absolute;
+        top: 8px;
+        left: calc(50% - 3px);
+        width: 6px;
+        height: 6px;
+        border: 1px solid #494949;
+        border-radius: 50%;
+        background: #232833;
+      }
+      .tablet-device:after {
+        content: "";
+        position: absolute;
+        top: 68px;
+        right: -3px;
+        width: 3px;
+        height: 42px;
+        border-radius: 0 2px 2px 0;
+        background: #686868;
+      }
       .tablet {
         height: 100%;
-        border: 5px solid #111;
-        border-radius: 15px;
+        border: 1px solid #373737;
+        border-radius: 10px;
         overflow: hidden;
         background: #2b2b2b;
         display: flex;
         flex-direction: column;
       }
+      .tablet .editor {
+        flex: 1;
+        min-height: 0;
+        height: auto;
+      }
       .systembar {
         font-size: 10px;
         display: flex;
+        flex-shrink: 0;
         justify-content: space-between;
         padding: 3px 14px;
         background: #222;
         color: #ccc;
+      }
+      .system-status {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .system-status .icon {
+        width: 13px;
+        height: 13px;
       }
       .tablet .header {
         min-height: 52px;
@@ -520,7 +616,8 @@
         padding: 10px;
       }
       .homebar {
-        height: 10px;
+        height: 16px;
+        flex-shrink: 0;
         background: #252525;
         display: grid;
         place-items: center;
@@ -649,9 +746,6 @@
           max-width: 1100px;
           margin: 0 auto;
         }
-        .stage {
-          height: 500px;
-        }
         .dialog {
           width: 520px;
         }
@@ -674,11 +768,11 @@
         .steps button {
           padding: 7px;
         }
-        .stage {
-          height: 470px;
+        .stage[data-screen="desktop"] {
+          padding: 16px;
         }
         .workspace {
-          padding: 16px 10px;
+          padding: 16px;
         }
         .dialog-body {
           padding: 17px;
@@ -711,7 +805,8 @@
           flex: 1;
         }
         .editor > .header .connected {
-          flex-basis: 35%;
+          flex-basis: 100%;
+          order: 1;
         }
         .product button {
           padding: 7px;
@@ -734,7 +829,11 @@
           width: 48px;
         }
         .tablet-wrap {
-          padding: 7px;
+          padding: 16px;
+        }
+        .tablet-device {
+          padding: 20px 8px 8px;
+          border-radius: 22px;
         }
         .tablet .header .header-title {
           font-size: 12px;
@@ -877,6 +976,12 @@
           copy: '<rect x="8" y="8" width="13" height="13" rx="1"/><path d="M16 5V3H3v13h2"/>',
           save: '<path d="M4 3h13l4 4v14H3V3zM7 3v6h9V3M7 21v-8h10v8"/>',
           plus: '<path d="M12 4v16M4 12h16"/>',
+          minimize: '<path d="M5 17h14"/>',
+          maximize: '<rect x="5" y="5" width="14" height="14" rx="1"/>',
+          close: '<path d="m6 6 12 12M6 18 18 6"/>',
+          wifi: '<path d="M3 8a14 14 0 0 1 18 0M6 12a9 9 0 0 1 12 0M9 16a4 4 0 0 1 6 0"/><circle cx="12" cy="20" r="1" fill="currentColor"/>',
+          battery:
+            '<rect x="2" y="6" width="17" height="12" rx="2"/><path d="M22 10v4"/><rect x="5" y="9" width="10" height="6" fill="currentColor" stroke="none"/>',
           folder: '<path d="M3 6h7l2 3h9v11H3zM3 6V4h7l2 2"/>',
           paste:
             '<rect x="4" y="5" width="16" height="16" rx="1"/><rect x="8" y="2" width="8" height="5" rx="1"/>',
@@ -916,7 +1021,18 @@
             )}<span class="divider"></span><div class="colors" aria-label="Stroke color">${["#986cc5", "#d66a66", "#e9c563", "#e0e0e0", "#222222"].map((c, i) => `<button class="swatch ${state.color === c ? "selected" : ""}" data-color="${c}" style="--swatch:${c}" aria-label="${["Purple", "Red", "Yellow", "White", "Black"][i]}" aria-pressed="${state.color === c}"></button>`).join("")}</div><span class="divider"></span><label class="thickness">Width <input id="width" type="range" min="1" max="16" value="${state.width}" aria-label="Stroke width"></label><span class="spacer"></span>${btn(icon("undo"), "undo", "", !state.mark || state.offline).replace("<button ", '<button aria-label="Undo" ')}${btn(icon("redo"), "redo", "", !state.redo || state.offline).replace("<button ", '<button aria-label="Redo" ')}</div>`;
         }
         function editor(tablet) {
-          return `<div class="editor"><header class="header"><div class="header-title">${icon("pen")}<strong>ScribbleShot</strong></div>${connection()}<span class="spacer"></span>${tablet ? btn(icon("copy") + "Copy to Desktop", "copy", "green", state.offline) : btn(icon("plus") + "New capture", "new") + btn("Copy to Clipboard", "copy", "", state.offline) + btn(icon("save") + "Save PNG", "save", "green", state.offline)}</header>${tabs(tablet)}${state.offline ? '<div class="offline-strip">Offline · Local marks are queued. Copy and shared undo resume after reconnecting.</div>' : ""}${tablet ? "" : toolbar(false)}<div class="canvas">${drawing(tablet)}${state.toast ? `<div class="toast" role="status">${state.toast}</div>` : ""}</div>${tablet ? toolbar(true) : ""}<footer class="footer"><span class="status-line">${state.offline ? "Waiting to reconnect" : state.copied ? "Copied · Session stays open" : "All changes synced"} <span class="tag">${tablet ? "Stylus draws · Touch pans" : "Original image + editable annotations"}</span></span><span class="zoom">Fit to window <span class="help"> · Scroll / pinch to zoom</span></span></footer></div>`;
+          const titleActions = tablet
+            ? btn(
+                icon("copy") + "Copy to Desktop",
+                "copy",
+                "green",
+                state.offline,
+              )
+            : `<div class="window-controls" role="img" aria-label="Window controls: minimize, maximize, close (illustration)"><span title="Minimize">${icon("minimize")}</span><span title="Maximize">${icon("maximize")}</span><span title="Close">${icon("close")}</span></div>`;
+          const sessionBar = tablet
+            ? tabs(true)
+            : `<div class="session-bar">${tabs(false)}<div class="editor-actions" aria-label="Image actions">${btn(icon("plus") + "New capture", "new")}${btn("Copy to Clipboard", "copy", "", state.offline)}${btn(icon("save") + "Save PNG", "save", "green", state.offline)}</div></div>`;
+          return `<div class="editor"><header class="header"><div class="header-title">${icon("pen")}<strong>ScribbleShot</strong></div>${connection()}<span class="spacer"></span>${titleActions}</header>${sessionBar}${state.offline ? '<div class="offline-strip">Offline · Local marks are queued. Copy and shared undo resume after reconnecting.</div>' : ""}${tablet ? "" : toolbar(false)}<div class="canvas">${drawing(tablet)}${state.toast ? `<div class="toast" role="status">${state.toast}</div>` : ""}</div>${tablet ? toolbar(true) : ""}<footer class="footer"><span class="status-line">${state.offline ? "Waiting to reconnect" : state.copied ? "Copied · Session stays open" : "All changes synced"} <span class="tag">${tablet ? "Stylus draws · Touch pans" : "Original image + editable annotations"}</span></span><span class="zoom">Fit to window <span class="help"> · Scroll / pinch to zoom</span></span></footer></div>`;
         }
         function capture() {
           return `<div class="workspace"><span class="desktop-label">Linux desktop · compact capture window</span><section class="dialog" aria-label="Screenshot capture dialog"><header class="header">${btn("Take Screenshot", "capture", "green")}<span class="spacer"></span><div class="window-symbols" aria-hidden="true">☰ <span>−</span><span>×</span></div></header><div class="dialog-body"><p>Capture Area</p><div class="segment">${[
@@ -932,8 +1048,13 @@
               "",
             )}</div><div class="settings"><label class="setting">Show Pointer<input id="pointer" type="checkbox" class="switch" ${state.pointer ? "checked" : ""}></label><div class="setting"><span>Delay in Seconds</span><div class="stepper"><output>${state.delay}</output>${btn("−", "less", "", state.delay === 0)}${btn("+", "more", "", state.delay === 10)}</div></div></div><div class="source-actions">${btn(icon("folder") + "Open image…", "open")}${btn(icon("paste") + "Paste image", "open")}</div></div></section></div>`;
         }
+        function tabletFrame(content) {
+          return `<div class="tablet-wrap"><div class="tablet-device"><div class="tablet"><div class="systembar"><span>16:43</span><span class="system-status" aria-label="Wi-Fi connected, battery 82 percent">${icon("wifi")}<span>82%</span>${icon("battery")}</span></div>${content}<div class="homebar" aria-hidden="true"></div></div></div></div>`;
+        }
         function tabletNotification() {
-          return `<div class="tablet-wrap"><div class="tablet"><div class="systembar"><span>16:43</span><span>Wi-Fi &nbsp; ▰</span></div><div class="lockscreen"><p class="clock">16:43</p><p class="date">Friday, 4 December</p><div class="notification"><div class="notification-top">${icon("bell")} ScribbleShot <span class="spacer"></span>now</div><strong>Screenshot ready to annotate</strong><p>Mounting bracket.png</p><p class="small">From your Linux desktop</p>${btn("Open to annotate", "annotate", "action")}</div><p class="notification-footer">The app stays in the background until you tap.<br>Already editing? The image arrives as a new tab.</p></div><div class="homebar"></div></div></div>`;
+          return tabletFrame(
+            `<div class="lockscreen"><p class="clock">16:43</p><p class="date">Friday, 4 December</p><div class="notification"><div class="notification-top">${icon("bell")} ScribbleShot <span class="spacer"></span>now</div><strong>Screenshot ready to annotate</strong><p>Mounting bracket.png</p><p class="small">From your Linux desktop</p>${btn("Open to annotate", "annotate", "action")}</div><p class="notification-footer">The app stays in the background until you tap.<br>Already editing? The image arrives as a new tab.</p></div>`,
+          );
         }
         const notes = {
           capture: [
@@ -942,8 +1063,8 @@
             "Capture immediately opens the large editor and sends the session to the tablet.",
           ],
           desktop: [
-            "A regular resizable app window replaces the capture dialog.",
-            "Image sessions have tabs. Mouse and stylus edits share one history.",
+            "Title bar with minimize, maximize, and close icons (illustrative).",
+            "New capture, Copy, and Save sit beside the image tabs below the title bar.",
             "Copy and Save leave the image open. No save dialog before annotation.",
           ],
           notification: [
@@ -952,7 +1073,7 @@
             "Illustrative Android notification; real delivery while asleep needs device testing.",
           ],
           tablet: [
-            "Canvas-first tablet layout with a larger, touch-friendly bottom toolbar.",
+            "Tablet bezel and camera frame Android status and gesture bars; system chrome is illustrative.",
             "Pen, marker, highlighter, eraser, colors, width, and shared undo/redo.",
             "Copy to Desktop updates the Linux clipboard; both sessions stay open.",
           ],
@@ -969,6 +1090,7 @@
             state.screen === "notification";
           const mock = document.querySelector("#mock");
           mock.classList.toggle("offline", state.offline);
+          mock.dataset.screen = state.screen;
           mock.innerHTML =
             state.screen === "capture"
               ? capture()
@@ -976,7 +1098,7 @@
                 ? tabletNotification()
                 : state.screen === "desktop"
                   ? editor(false)
-                  : `<div class="tablet-wrap"><div class="tablet"><div class="systembar"><span>16:43</span><span>Wi-Fi &nbsp; ▰</span></div>${editor(true)}<div class="homebar"></div></div></div>`;
+                  : tabletFrame(editor(true));
           document.querySelector("#notes").innerHTML = notes[state.screen]
             .map(
               (text, i) =>
