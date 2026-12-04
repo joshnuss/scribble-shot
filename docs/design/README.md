@@ -24,12 +24,14 @@ Reference: the user's GNOME Screenshot dialogs, in a dark theme with a purple ac
 The desktop starts with a compact capture dialog. After capture it opens a regular, resizable app window,
 not a save dialog. The editor has a header bar, session tabs, a top annotation toolbar, and the image canvas.
 Connection status sits in the header bar. Image actions sit beside the tabs; labels stay single-line,
-and whole controls reflow at narrow widths. Copy and Save keep the session open.
+and Copy and Save keep the session open. The desktop wireframe uses a 16:10 window.
 
 The Android tablet has a canvas-first editor with larger controls in a bottom toolbar and **Copy to Desktop**
-as its primary action. A notification opens the corresponding session; an image received while editing
-appears as a new tab without changing the current tab. Both tablet wireframes use a device bezel,
-front camera, Android status bar, and gesture bar. Device and window chrome are illustrative, not functional.
+beside the session tabs. The 16:9 screen shows the editor fullscreen, without an app title bar,
+system status bar, or bottom sync/status strip. The gesture indicator remains. A notification opens the
+corresponding session; an image received while editing appears as a new tab without changing the current tab.
+Both tablet wireframes use a device bezel and front camera. Device and window chrome are illustrative,
+not functional.
 
 ## Interactive wireframes
 
@@ -38,7 +40,8 @@ and tablet editor. They also illustrate disconnected and copied states. All imag
 are examples; the HTML does not take screenshots, send notifications, or write the clipboard.
 
 Each screen has space around the window or device for sharing. Capture `#mock` alone for a clean image
-without the prototype navigation or explanatory notes.
+without the prototype navigation or explanatory notes. Desktop and tablet previews scale uniformly to fit
+the available space rather than changing device proportions on a narrow page.
 
 The wireframes are also attached to the development thread as
 [ScribbleShot wireframes](https://ampcode.com/artifacts/visuals/scribbleshot-wireframes-f4706711-5f06-4c21-bd30-a999c6631e4d).
