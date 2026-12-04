@@ -85,9 +85,12 @@ single-user, single-authority design has ([ADR 0002](decisions/0002-authoritativ
 
 ### Durability
 
-A new document's image and `doc.json` are written before it is announced. Later changes are saved in
-batches every 250 ms (and on shutdown), so a daemon crash can lose up to the last 250 ms of applied ops.
-Strokes still pending on a client are never lost: they are resent after reconnecting.
+A new document's image and `doc.json` are written before it is announced. The restored server writes
+each committed operation before acknowledging or broadcasting it. A failed save rejects the operation
+without changing the in-memory document. Transient previews are not persisted. This favors restart
+consistency over batched-write throughput; synchronization latency still needs measurement on hardware.
+The CLI daemon holds a file lock so another daemon cannot open the same store, even on a different port.
+Clients are intended to persist and resend pending operations; that Dart implementation is not yet restored.
 
 ## Rendering contract
 
