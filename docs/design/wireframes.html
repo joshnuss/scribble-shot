@@ -111,6 +111,7 @@
       .workspace {
         height: 100%;
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         place-items: center;
         padding: 28px;
         background: repeating-linear-gradient(
@@ -135,6 +136,10 @@
         border: 1px solid #555;
         border-radius: 7px;
         box-shadow: 0 6px 24px #0006;
+      }
+      .dialog button {
+        white-space: nowrap;
+        flex-shrink: 0;
       }
       .product button {
         color: #e6e6e6;
@@ -272,6 +277,7 @@
       }
       .source-actions {
         display: flex;
+        flex-wrap: wrap;
         gap: 10px;
         justify-content: center;
         margin-top: 14px;
@@ -494,8 +500,9 @@
         border-top: 1px solid #484848;
         border-bottom: 0;
       }
-      .tablet .toolbar button {
-        min-height: 40px;
+      .tablet .toolbar > button {
+        min-width: 44px;
+        min-height: 44px;
       }
       .tablet .toolbar .colors button {
         width: 26px;
@@ -712,15 +719,8 @@
         .toolbar .divider {
           margin: 0 2px;
         }
-        .toolbar .label {
-          display: none;
-        }
         .toolbar button {
           padding: 6px;
-        }
-        .tablet .toolbar button {
-          min-width: 40px;
-          min-height: 44px;
         }
         .tablet .toolbar .colors button {
           min-width: 24px;
@@ -905,7 +905,7 @@
           ]
             .map(
               ([name, i]) =>
-                `<button data-tool="${name}" title="${name}" aria-label="${name}" aria-pressed="${state.tool === name}" class="${state.tool === name ? "selected" : ""}">${icon(i)}<span class="label">${name}</span></button>`,
+                `<button data-tool="${name}" title="${name}" aria-label="${name}" aria-pressed="${state.tool === name}" class="${state.tool === name ? "selected" : ""}">${icon(i)}</button>`,
             )
             .join(
               "",
