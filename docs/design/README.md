@@ -45,3 +45,10 @@ the available space rather than changing device proportions on a narrow page.
 
 The wireframes are also attached to the development thread as
 [ScribbleShot wireframes](https://ampcode.com/artifacts/visuals/scribbleshot-wireframes-f4706711-5f06-4c21-bd30-a999c6631e4d).
+
+## Share graphic
+
+[Cross-device annotation](cross-device-annotation.svg) combines the capture dialog in a 40% left column
+with the desktop and tablet editors stacked on the right. Labeled arrows show the editing paths and
+realtime sync; a white stylus indicates writing on the tablet. The self-contained SVG embeds the current
+wireframe captures and stylus artwork, with editable vector labels and connectors.
