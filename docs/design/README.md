@@ -13,16 +13,27 @@ Reference: the user's GNOME Screenshot dialogs, in a dark theme with a purple ac
     (a field with − and + buttons).
 - **After capture**: GNOME shows a small save dialog. We open the **full editor** instead, and the daemon
   sends the new session to the tablet (a notification if the app is in the background). The editor's header
-  bar keeps that dialog's actions: **Close** on the left, **Copy to Clipboard** as a text button, and a green
-  **Save** button on the right. Saving does not close the session.
+  bar has **New capture**, **Copy to Clipboard** as a text button, and a green **Save PNG** button on the
+  right. Saving does not close the session.
 - **Look**: dark gray surfaces (#2B2B2B window, #353535 cards, #3C3C3C raised controls), thin #444 borders,
   small corner radii (4–6 px), the purple accent (#8C6EC6) for selection and focus, green (#6DB33F) only for
   the primary action, and a light sans-serif (Ubuntu where installed).
 
 ## Editor layout
 
-Header bar (actions) → tab strip (one tab per session, with a close button) → canvas (the image and its
-annotations, zoom and pan) → a floating tool palette (pen, marker, highlighter, eraser, colors, width,
-undo, redo). Connection status sits in the header bar.
+The desktop starts with a compact capture dialog. After capture it opens a regular, resizable app window,
+not a save dialog. The editor has a header bar, session tabs, a top annotation toolbar, and the image canvas.
+Connection status sits in the header bar. Copy and Save keep the session open.
 
-The tablet uses the same editor without the capture launcher; its green action is **Copy to Desktop**.
+The Android tablet has a canvas-first editor with larger controls in a bottom toolbar and **Copy to Desktop**
+as its primary action. A notification opens the corresponding session; an image received while editing
+appears as a new tab without changing the current tab.
+
+## Interactive wireframes
+
+[Open the wireframes](wireframes.html) for the capture dialog, desktop editor, Android notification,
+and tablet editor. They also illustrate disconnected and copied states. All image content and actions
+are examples; the HTML does not take screenshots, send notifications, or write the clipboard.
+
+The wireframes are also attached to the development thread as
+[ScribbleShot wireframes](https://ampcode.com/artifacts/visuals/scribbleshot-wireframes-f4706711-5f06-4c21-bd30-a999c6631e4d).
