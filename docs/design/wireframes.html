@@ -137,7 +137,8 @@
         border-radius: 7px;
         box-shadow: 0 6px 24px #0006;
       }
-      .dialog button {
+      .dialog button,
+      .editor > .header button {
         white-space: nowrap;
         flex-shrink: 0;
       }
@@ -291,6 +292,9 @@
         height: 100%;
         display: flex;
         flex-direction: column;
+      }
+      .editor > .header {
+        flex-wrap: wrap;
       }
       .header-title {
         display: flex;
