@@ -242,6 +242,161 @@ void main() {
     },
   );
 
+  testWidgets('brush screen widths and round caps survive asymmetric zooms', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final largeDoc = annotation.Document(
+      id: 'large',
+      title: 'Large image',
+      imageSha256: 'b' * 64,
+      createdAt: '',
+      updatedAt: '',
+      width: 20000,
+      height: 10000,
+      revision: 0,
+      strokes: [],
+      canUndo: false,
+      canRedo: false,
+    );
+    var scale = 1.0;
+    final strokes = <annotation.Stroke>[];
+    for (final tool in [
+      EditorTool.pen,
+      EditorTool.marker,
+      EditorTool.highlighter,
+    ]) {
+      for (final sample in [
+        (zoom: .65, width: 11.0, expected: 11.0, pressure: 1.0),
+        (zoom: 2.7, width: 11.0, expected: 11.0, pressure: 1.0),
+        (zoom: 5.4, width: 1.0, expected: 2.7, pressure: 1.0),
+        (zoom: .02, width: 32.0, expected: 10.24, pressure: 1.0),
+        (
+          zoom: .65,
+          width: 11.0,
+          expected: tool == EditorTool.pen ? 6.38 : 11.0,
+          pressure: .4,
+        ),
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: AnnotationCanvas(
+                document: largeDoc,
+                image: image,
+                strokes: const [],
+                tool: tool,
+                color: '#ff0000ff',
+                width: sample.width,
+                onStroke: (s) async => strokes.add(s),
+                onErase: (_) async {},
+                onPreview: (_) {},
+                onCancelPreview: (_) {},
+                onCursor: (_) {},
+                onError: (e) => fail('$e'),
+                onScaleChanged: (value) => scale = value,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final zoom = await tester.createGesture(
+          kind: PointerDeviceKind.trackpad,
+        );
+        await zoom.panZoomStart(const Offset(400, 300));
+        await zoom.panZoomUpdate(
+          const Offset(400, 300),
+          scale: sample.zoom / scale,
+        );
+        await zoom.panZoomEnd();
+        await tester.pumpAndSettle();
+        expect(scale, closeTo(sample.zoom, .000001));
+        await tester.sendEventToBinding(
+          PointerDownEvent(
+            pointer: 20,
+            kind: PointerDeviceKind.stylus,
+            position: const Offset(350, 300),
+            pressure: sample.pressure,
+            pressureMin: 0,
+            pressureMax: 1,
+          ),
+        );
+        await tester.sendEventToBinding(
+          PointerMoveEvent(
+            pointer: 20,
+            kind: PointerDeviceKind.stylus,
+            position: const Offset(410, 300),
+            pressure: sample.pressure,
+            pressureMin: 0,
+            pressureMax: 1,
+          ),
+        );
+        await tester.sendEventToBinding(
+          PointerUpEvent(
+            pointer: 20,
+            kind: PointerDeviceKind.stylus,
+            position: const Offset(410, 300),
+            pressure: sample.pressure,
+            pressureMin: 0,
+            pressureMax: 1,
+          ),
+        );
+        await tester.pump();
+        final stroke = strokes.removeLast();
+        // Rasterize the actual committed stroke at the view's zoom. Measure
+        // its center thickness and cap extent, independently of outline math.
+        await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          final canvas = Canvas(recorder)
+            ..drawColor(Colors.white, BlendMode.src)
+            ..scale(2);
+          canvas.translate(
+            30 - stroke.points.first.x * scale,
+            40 - stroke.points.first.y * scale,
+          );
+          canvas.scale(scale);
+          StrokePainter(strokes: [stroke])
+              .paint(canvas, const Size(20000, 10000));
+          final picture = recorder.endRecording();
+          final rendered = await picture.toImage(240, 160);
+          final bytes = (await rendered.toByteData())!;
+          double coverage(int x, int y) {
+            final offset = (y * 240 + x) * 4;
+            return (255 - bytes.getUint8(offset + 1)) /
+                (tool == EditorTool.highlighter ? 255 * .35 : 255);
+          }
+
+          final height =
+              List.generate(
+                160,
+                (y) => coverage(120, y),
+              ).reduce((a, b) => a + b) /
+              2;
+          final capLeft =
+              [
+                for (var x = 0; x < 240; x++)
+                  if (coverage(x, 80) > .5) x,
+              ].first /
+              2;
+          expect(
+            height,
+            closeTo(sample.expected, .25),
+            reason: '$tool $sample',
+          );
+          expect(
+            capLeft,
+            closeTo(30 - sample.expected / 2, 1),
+            reason: '$tool $sample',
+          );
+          rendered.dispose();
+          picture.dispose();
+        });
+      }
+    }
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('eraser groups a gesture and cancelled drawing does not commit', (
     tester,
   ) async {

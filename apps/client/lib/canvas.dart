@@ -7,6 +7,11 @@ import 'package:scribbleshot_annotation/annotation.dart' as annotation;
 
 enum EditorTool { pen, marker, highlighter, eraser, pan }
 
+/// Brush settings are logical screen pixels at full pressure. Stored strokes
+/// use image pixels and must stay within the shared protocol's width limits.
+double imageStrokeWidth(double screenWidth, double scale) =>
+    (screenWidth / scale).clamp(0.5, 512);
+
 /// Input and rendering share image coordinates with the daemon's PNG exporter.
 class AnnotationCanvas extends StatefulWidget {
   const AnnotationCanvas({
@@ -24,6 +29,7 @@ class AnnotationCanvas extends StatefulWidget {
     required this.onCursor,
     required this.onError,
     this.onImageReady,
+    this.onScaleChanged,
     this.previews = const [],
     this.cursors = const [],
   });
@@ -42,6 +48,7 @@ class AnnotationCanvas extends StatefulWidget {
   final void Function(Offset?) onCursor;
   final void Function(Object) onError;
   final VoidCallback? onImageReady;
+  final ValueChanged<double>? onScaleChanged;
 
   @override
   State<AnnotationCanvas> createState() => _AnnotationCanvasState();
@@ -61,6 +68,22 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
   bool _erasing = false;
   int _previewIndex = 0;
   Duration _lastPreview = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _transform.addListener(_scaleChanged);
+  }
+
+  void _scaleChanged() {
+    // Fit runs during layout; publish after the frame so the toolbar can
+    // reflect the effective width without rebuilding an ancestor mid-layout.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.onScaleChanged?.call(_transform.value.getMaxScaleOnAxis());
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -83,7 +106,9 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
         0,
         1,
       )
-      ..scaleByDouble(scale, scale, 1, 1);
+      // InteractiveViewer reads the maximum XYZ scale. Leaving Z at 1
+      // misreports every zoom below 100%, including fitted screenshots.
+      ..scaleByDouble(scale, scale, scale, 1);
   }
 
   Offset _position(PointerEvent event) =>
@@ -99,7 +124,7 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
         0,
         1,
       )
-      ..scaleByDouble(scale, scale, 1, 1);
+      ..scaleByDouble(scale, scale, scale, 1);
   }
 
   void _scroll(PointerSignalEvent event) {
@@ -173,9 +198,9 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
         id: annotation.newId(),
         tool: annotation.Brush.values.byName(widget.tool.name),
         color: widget.color,
-        width: (widget.width / _transform.value.getMaxScaleOnAxis()).clamp(
-          0.5,
-          512,
+        width: imageStrokeWidth(
+          widget.width,
+          _transform.value.getMaxScaleOnAxis(),
         ),
         points: [_sample(event)],
       );

@@ -96,6 +96,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   String _mode = 'screen', _color = '#e95656ff';
   int _delay = 0;
   EditorTool _tool = EditorTool.pen;
+  double _canvasScale = 1;
   DateTime _lastCursor = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool get _desktop => defaultTargetPlatform == TargetPlatform.linux;
@@ -1241,6 +1242,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       tool: _tool,
                       color: _color,
                       width: _preferences.widths[_tool] ?? 4,
+                      onScaleChanged: (scale) {
+                        if (_canvasScale != scale) {
+                          setState(() => _canvasScale = scale);
+                        }
+                      },
                       previews: [
                         for (final entry in client.previews.entries)
                           if (entry.key.$1 == doc.id) entry.value,
@@ -1356,6 +1362,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
     final controller = _brushMenus[tool];
     if (controller == null) return button;
+    final visibleWidth =
+        imageStrokeWidth(_preferences.widths[tool]!, _canvasScale) *
+        _canvasScale;
     return MenuAnchor(
       controller: controller,
       consumeOutsideTap: false,
@@ -1384,21 +1393,23 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 SizedBox(
                   width: 64,
                   height: 40,
-                  child: CustomPaint(
-                    painter: StrokePainter(
-                      strokes: [
-                        annotation.Stroke(
-                          id: 'preview',
-                          tool: annotation.Brush.values.byName(tool.name),
-                          color: _color,
-                          width: _preferences.widths[tool]!,
-                          points: const [
-                            annotation.Sample(16, 23, .4),
-                            annotation.Sample(30, 17, .7),
-                            annotation.Sample(46, 20, 1),
-                          ],
-                        ),
-                      ],
+                  child: Tooltip(
+                    message: 'On-screen width at full pressure',
+                    child: CustomPaint(
+                      painter: StrokePainter(
+                        strokes: [
+                          annotation.Stroke(
+                            id: 'preview',
+                            tool: annotation.Brush.values.byName(tool.name),
+                            color: _color,
+                            width: visibleWidth,
+                            points: const [
+                              annotation.Sample(16, 20, 1),
+                              annotation.Sample(48, 20, 1),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -1418,8 +1429,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   ),
                 ),
                 SizedBox(
-                  width: 42,
-                  child: Text('${_preferences.widths[tool]!.round()} px'),
+                  width: 52,
+                  child: Text(
+                    '${visibleWidth.toStringAsFixed(1).replaceFirst(RegExp(r'\.0$'), '')} px',
+                  ),
                 ),
               ],
             ),

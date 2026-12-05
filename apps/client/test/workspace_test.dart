@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -439,6 +440,42 @@ done
       await adjustment.up();
       await tester.pumpAndSettle();
       expect(find.text('32 px'), findsOneWidget);
+      // A full-pressure 32px brush must occupy 32 logical pixels in the
+      // preview, not a tapered sample of invented stylus pressures.
+      Future<double> previewThickness({double opacity = 1}) async {
+        final preview = find
+            .descendant(
+              of: find.byKey(const ValueKey('brush-thickness')),
+              matching: find.byType(CustomPaint),
+            )
+            .first;
+        final previewRect = tester.getRect(preview);
+        final render =
+            boundary.currentContext!.findRenderObject()
+                as RenderRepaintBoundary;
+        return (await tester.runAsync(() async {
+          final image = await render.toImage(pixelRatio: 2);
+          final pixels = (await image.toByteData())!;
+          var coverage = 0.0;
+          final x = (previewRect.center.dx * 2).round();
+          for (
+            var y = (previewRect.top * 2).ceil();
+            y < (previewRect.bottom * 2).floor();
+            y++
+          ) {
+            final offset = (y * image.width + x) * 4;
+            // Preview color #e95656 over a neutral gray background: integrate
+            // antialiased edge coverage rather than counting faint pixels.
+            coverage +=
+                (pixels.getUint8(offset) - pixels.getUint8(offset + 1)) /
+                (147 * opacity);
+          }
+          image.dispose();
+          return coverage / 2;
+        }))!;
+      }
+
+      expect(await previewThickness(), closeTo(32, .5));
       await capture('tablet-tool-settings');
       await tester.pump(const Duration(milliseconds: 1500));
       expect(find.byType(Slider), findsOneWidget);
@@ -457,6 +494,54 @@ done
         tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).width,
         32,
       );
+
+      // Drive zoom through input, and measure the rendered strip, including
+      // both protocol width limits. Values are independently calculated.
+      final document = tester
+          .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+          .document;
+      final fitScale = math
+          .min(
+            (surface.width - 48) / document.width,
+            (surface.height - 48) / document.height,
+          )
+          .clamp(.02, 8.0);
+      for (final label in ['Pen', 'Marker', 'Highlighter']) {
+        for (final sample in [
+          (zoom: .65, width: 11.0, expected: 11.0),
+          (zoom: 2.7, width: 11.0, expected: 11.0),
+          (zoom: 5.4, width: 1.0, expected: 2.7),
+          (zoom: .02, width: 32.0, expected: 10.24),
+        ]) {
+          await tester.tap(find.byTooltip('Fit image'));
+          await tester.pumpAndSettle();
+          final zoom = await tester.createGesture(
+            kind: ui.PointerDeviceKind.trackpad,
+          );
+          await zoom.panZoomStart(surface.center);
+          await zoom.panZoomUpdate(
+            surface.center,
+            scale: sample.zoom / fitScale,
+          );
+          await zoom.panZoomEnd();
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip(label));
+          await tester.pumpAndSettle();
+          // Drag input is exercised above; use precise slider values for
+          // this rendering matrix, independent of theme track padding.
+          tester.widget<Slider>(find.byType(Slider)).onChanged!(sample.width);
+          await tester.pumpAndSettle();
+          expect(
+            await previewThickness(opacity: label == 'Highlighter' ? .35 : 1),
+            closeTo(sample.expected, .25),
+            reason: '$label at ${sample.zoom}×, width ${sample.width}',
+          );
+        }
+      }
+      await tester.tap(find.byTooltip('Fit image'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Pen'));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.byTooltip('More colors'));
       await tester.pumpAndSettle();
