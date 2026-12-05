@@ -107,37 +107,39 @@ void main() {
     await data.delete(recursive: true);
   });
 
-  test(
-    'socket loss retries automatically and replays the same pending edit',
-    () async {
-      final sent = peer.next('add_stroke');
-      await client.addStroke(
-        'doc',
-        Stroke(
-          id: 'pending',
-          tool: Brush.pen,
-          color: '#2266BBFF',
-          width: 8,
-          points: [Sample(15, 21, 1)],
-        ),
-      );
-      final original = await sent;
-      final replay = peer.next('add_stroke');
-      await peer.sockets.last.close();
-      await waitFor(client, () => !client.connected);
-      expect(client.pendingCount, 1);
-      expect(client.visibleStrokes('doc').single.id, 'pending');
-      expect(await replay, original);
-      await waitFor(client, () => client.connected);
-      expect(
-        client.pendingCount,
-        1,
-        reason: 'Only an ack may discard the edit',
-      );
-      expect(client.lastError, isNull);
-      expect(errors, isEmpty);
-    },
-  );
+  for (final closeCode in [null, 1002]) {
+    test(
+      'socket loss ($closeCode) retries automatically and replays the same pending edit',
+      () async {
+        final sent = peer.next('add_stroke');
+        await client.addStroke(
+          'doc',
+          Stroke(
+            id: 'pending',
+            tool: Brush.pen,
+            color: '#2266BBFF',
+            width: 8,
+            points: [Sample(15, 21, 1)],
+          ),
+        );
+        final original = await sent;
+        final replay = peer.next('add_stroke');
+        await peer.sockets.last.close(closeCode);
+        await waitFor(client, () => !client.connected);
+        expect(client.pendingCount, 1);
+        expect(client.visibleStrokes('doc').single.id, 'pending');
+        expect(await replay, original);
+        await waitFor(client, () => client.connected);
+        expect(
+          client.pendingCount,
+          1,
+          reason: 'Only an ack may discard the edit',
+        );
+        expect(client.lastError, isNull);
+        expect(errors, isEmpty);
+      },
+    );
+  }
 
   test('resume replaces a stale socket immediately and coalesces concurrent connects', () async {
     final first = peer.sockets.single;

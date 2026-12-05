@@ -274,7 +274,10 @@ final class SyncClient {
               final code = socket.closeCode;
               _lost(
                 epoch,
-                error: [1002, 1003, 1007, 1008, 1010].contains(code)
+                // dart:io also synthesizes 1002 for underlying socket errors,
+                // including a connection lost across Android sleep. It is not
+                // evidence that pairing or our JSON protocol is invalid.
+                error: [1003, 1007, 1008, 1010].contains(code)
                     ? FormatException(
                         'Server closed connection ($code): ${socket.closeReason ?? 'protocol or pairing error'}',
                       )
