@@ -9,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:scribbleshot_annotation/annotation.dart' as annotation;
 
 import 'canvas.dart';
+import 'color_picker.dart';
 import 'connection.dart';
+import 'editor_preferences.dart';
 import 'platform/android_bridge.dart';
 import 'platform/desktop_bridge.dart';
 
@@ -70,12 +72,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final _images = <String, Future<Uint8List>>{};
   final _address = TextEditingController(text: 'http://');
   final _code = TextEditingController();
-  String? _startupError, _active, _requestedDocument;
+  final _preferences = EditorPreferences();
+  String? _startupError, _active, _requestedDocument, _pendingCapture;
   bool _loading = true, _busy = false, _capture = true, _background = false;
-  bool _notifications = false, _finger = false, _includePointer = false;
+  bool _notifications = false, _canvasOnly = false, _includePointer = false;
   String _mode = 'screen', _color = '#e95656ff';
   int _delay = 0;
-  double _width = 4;
   EditorTool _tool = EditorTool.pen;
   DateTime _lastCursor = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -87,11 +89,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AndroidBridge.onDocumentOpened(_openDocument);
+    DesktopBridge.onLaunch(_launchCapture);
     unawaited(_load());
   }
 
   Future<void> _load() async {
     try {
+      if (_desktop) _pendingCapture ??= await DesktopBridge.initialCapture();
       final initial = await AndroidBridge.initialDocument();
       _requestedDocument ??= initial;
       _notifications = await AndroidBridge.isEnabled();
@@ -107,6 +111,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   Future<void> _connect(ConnectionSettings settings) async {
     final client = await settings.open();
+    await _run(() => _preferences.load(settings.directory));
     if (!mounted) {
       await client.dispose();
       return;
@@ -124,13 +129,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       }
       if (!docs.containsKey(_active)) _active = docs.keys.firstOrNull;
       setState(() {});
+      _captureWhenConnected();
     });
     _events = client.events.listen((event) {
       if (event['type'] == 'welcome' && initialWelcome) {
         initialWelcome = false;
         if (client.documents.isNotEmpty) {
           _active ??= client.documents.keys.first;
-          _showEditor();
+          if (!_desktop) _showEditor();
         }
       } else if (event['type'] == 'doc_added') {
         final doc = event['document'] as Map<String, dynamic>;
@@ -163,9 +169,25 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       }
     });
     _active = client.documents.keys.firstOrNull;
-    if (_active != null) _showEditor();
+    if (_active != null && !_desktop) _showEditor();
     // connect() keeps retrying after its first failure; cached sessions remain editable.
     unawaited(_run(client.connect));
+  }
+
+  void _launchCapture(String? mode) {
+    if (!_desktop || !mounted || _busy) return;
+    _pendingCapture = mode;
+    setState(() => _capture = true);
+    unawaited(_run(() => DesktopBridge.invoke('capture')));
+    if (mode == null) unawaited(_run(() => DesktopBridge.invoke('show')));
+    _captureWhenConnected();
+  }
+
+  void _captureWhenConnected() {
+    if (_pendingCapture == null || _busy || _client?.connected != true) return;
+    _mode = _pendingCapture!;
+    _pendingCapture = null;
+    unawaited(_captureImage());
   }
 
   void _openDocument(String id) {
@@ -207,6 +229,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     AndroidBridge.onDocumentOpened(null);
+    DesktopBridge.onLaunch(null);
     unawaited(_changes?.cancel());
     unawaited(_events?.cancel());
     unawaited(_client?.dispose());
@@ -363,6 +386,19 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final client = _client;
     return Scaffold(
+      bottomNavigationBar:
+          !_desktop && !_canvasOnly && !_loading && client != null
+          ? SafeArea(top: false, child: _toolbar())
+          : null,
+      floatingActionButton: !_desktop && _canvasOnly
+          ? FloatingActionButton.extended(
+              tooltip: 'Show controls',
+              onPressed: () => setState(() => _canvasOnly = false),
+              icon: const Icon(Icons.fullscreen_exit),
+              label: const Text('Show controls'),
+            )
+          : null,
+      floatingActionButtonLocation: FloatingActionButtonLocation.startFloat,
       body: SafeArea(
         child: Column(
           children: [
@@ -804,140 +840,138 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Material(
-          color: const Color(0xff292929),
-          child: SizedBox(
-            height: 52,
-            child: Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final d in client.documents.values)
-                          Padding(
-                            padding: const EdgeInsets.only(left: 6),
-                            child: TextButton(
-                              style: TextButton.styleFrom(
-                                backgroundColor: d.id == _active
-                                    ? const Color(0xff514260)
-                                    : null,
-                              ),
-                              onPressed: () => setState(() => _active = d.id),
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 180,
+        if (_desktop || !_canvasOnly)
+          Material(
+            color: const Color(0xff292929),
+            child: SizedBox(
+              height: 52,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final d in client.documents.values)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 6),
+                              child: TextButton(
+                                style: TextButton.styleFrom(
+                                  backgroundColor: d.id == _active
+                                      ? const Color(0xff514260)
+                                      : null,
                                 ),
-                                child: Text(
-                                  d.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                onPressed: () => setState(() => _active = d.id),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 180,
+                                  ),
+                                  child: Text(
+                                    d.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                if (_desktop)
-                  IconButton(
-                    tooltip: 'New screenshot',
-                    onPressed: () {
-                      setState(() => _capture = true);
-                      unawaited(_run(() => DesktopBridge.invoke('capture')));
+                  if (_desktop)
+                    IconButton(
+                      tooltip: 'New screenshot',
+                      onPressed: () => _launchCapture(null),
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: FilledButton.icon(
+                      onPressed:
+                          doc != null &&
+                              client.connected &&
+                              client.pendingCount == 0
+                          ? () => _run(() {
+                              client.copyToDesktop(doc.id);
+                            })
+                          : null,
+                      icon: const Icon(Icons.copy, size: 18),
+                      label: Text(
+                        _desktop ? 'Copy image' : 'Copy to Desktop',
+                        maxLines: 1,
+                      ),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Session actions',
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'export':
+                          unawaited(_export());
+                        case 'pair':
+                          unawaited(_pairCode());
+                        case 'close':
+                          unawaited(_closeSession());
+                        case 'notifications':
+                          unawaited(
+                            _run(() async {
+                              if (_notifications) {
+                                await AndroidBridge.stop();
+                                _notifications = false;
+                              } else {
+                                _notifications = await AndroidBridge.start();
+                              }
+                              if (mounted) setState(() {});
+                              _message(
+                                _notifications
+                                    ? 'Background connection enabled. Screen-off delivery still depends on Android and Tailscale.'
+                                    : 'Background notifications are off',
+                              );
+                            }),
+                          );
+                      }
                     },
-                    icon: const Icon(Icons.add_photo_alternate_outlined),
-                  ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: FilledButton.icon(
-                    onPressed:
-                        doc != null &&
-                            client.connected &&
-                            client.pendingCount == 0
-                        ? () => _run(() {
-                            client.copyToDesktop(doc.id);
-                          })
-                        : null,
-                    icon: const Icon(Icons.copy, size: 18),
-                    label: Text(
-                      _desktop ? 'Copy image' : 'Copy to Desktop',
-                      maxLines: 1,
-                    ),
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  tooltip: 'Session actions',
-                  onSelected: (value) {
-                    switch (value) {
-                      case 'export':
-                        unawaited(_export());
-                      case 'pair':
-                        unawaited(_pairCode());
-                      case 'close':
-                        unawaited(_closeSession());
-                      case 'notifications':
-                        unawaited(
-                          _run(() async {
-                            if (_notifications) {
-                              await AndroidBridge.stop();
-                              _notifications = false;
-                            } else {
-                              _notifications = await AndroidBridge.start();
-                            }
-                            if (mounted) setState(() {});
-                            _message(
-                              _notifications
-                                  ? 'Background connection enabled. Screen-off delivery still depends on Android and Tailscale.'
-                                  : 'Background notifications are off',
-                            );
-                          }),
-                        );
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    if (_desktop)
+                    itemBuilder: (_) => [
+                      if (_desktop)
+                        PopupMenuItem(
+                          value: 'export',
+                          enabled:
+                              doc != null &&
+                              client.connected &&
+                              client.pendingCount == 0,
+                          child: const Text('Export PNG'),
+                        ),
+                      if (_desktop)
+                        PopupMenuItem(
+                          value: 'pair',
+                          enabled: client.connected,
+                          child: const Text('Pair tablet'),
+                        ),
+                      if (!_desktop)
+                        PopupMenuItem(
+                          value: 'notifications',
+                          child: Text(
+                            _notifications
+                                ? 'Disable background connection'
+                                : 'Enable background connection',
+                          ),
+                        ),
                       PopupMenuItem(
-                        value: 'export',
+                        value: 'close',
                         enabled:
                             doc != null &&
                             client.connected &&
                             client.pendingCount == 0,
-                        child: const Text('Export PNG'),
+                        child: const Text('Close session on both devices'),
                       ),
-                    if (_desktop)
-                      PopupMenuItem(
-                        value: 'pair',
-                        enabled: client.connected,
-                        child: const Text('Pair tablet'),
-                      ),
-                    if (!_desktop)
-                      PopupMenuItem(
-                        value: 'notifications',
-                        child: Text(
-                          _notifications
-                              ? 'Disable background connection'
-                              : 'Enable background connection',
-                        ),
-                      ),
-                    PopupMenuItem(
-                      value: 'close',
-                      enabled:
-                          doc != null &&
-                          client.connected &&
-                          client.pendingCount == 0,
-                      child: const Text('Close session on both devices'),
-                    ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         if (_desktop) _toolbar(),
-        if (!client.connected)
+        if (!client.connected && (_desktop || !_canvasOnly))
           Material(
             color: const Color(0xff51432d),
             child: Padding(
@@ -960,6 +994,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             ),
           ),
         Expanded(
+          key: const ValueKey('editor-canvas'),
           child: doc == null
               ? const Center(
                   child: Column(
@@ -1009,8 +1044,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       strokes: client.visibleStrokes(doc.id),
                       tool: _tool,
                       color: _color,
-                      width: _width,
-                      fingerDrawing: _finger,
+                      width: _preferences.widths[_tool] ?? 4,
                       previews: [
                         for (final entry in client.previews.entries)
                           if (entry.key.$1 == doc.id) entry.value,
@@ -1025,6 +1059,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       ],
                       onStroke: (stroke) async {
                         await client.addStroke(doc.id, stroke);
+                        _preferences.recordStroke(stroke.color);
+                        if (mounted) setState(() {});
+                        unawaited(_run(_preferences.save));
                       },
                       onErase: (ids) async {
                         await client.erase(doc.id, ids);
@@ -1049,7 +1086,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   },
                 ),
         ),
-        if (!_desktop) _toolbar(),
         if (_desktop)
           Material(
             color: const Color(0xff2d2d2d),
@@ -1076,114 +1112,240 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
-  Widget _toolbar() {
-    final client = _client!, doc = _document;
-    return Material(
-      color: const Color(0xff353535),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          child: Row(
-            children: [
-              for (final entry in [
-                (EditorTool.pen, Icons.edit_outlined, 'Pen'),
-                (EditorTool.marker, Icons.brush_outlined, 'Marker'),
-                (
-                  EditorTool.highlighter,
-                  Icons.border_color_outlined,
-                  'Highlighter',
-                ),
-                (EditorTool.eraser, Icons.auto_fix_normal, 'Eraser'),
-                (EditorTool.pan, Icons.pan_tool_outlined, 'Pan and zoom'),
-              ])
-                IconButton(
-                  tooltip: entry.$3,
-                  isSelected: _tool == entry.$1,
-                  style: IconButton.styleFrom(
-                    backgroundColor: _tool == entry.$1
-                        ? const Color(0xff63517f)
-                        : null,
-                  ),
-                  onPressed: () => setState(() => _tool = entry.$1),
-                  icon: Icon(entry.$2, size: 22),
-                ),
-              const SizedBox(width: 12),
-              for (final color in [
-                '#e95656ff',
-                '#f2d45cff',
-                '#6bb7f1ff',
-                '#fafafaff',
-                '#252525ff',
-              ])
-                IconButton(
-                  tooltip: 'Color ${color.substring(0, 7)}',
-                  onPressed: () => setState(() => _color = color),
-                  icon: Container(
-                    width: 23,
-                    height: 23,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Color(
-                        0xff000000 |
-                            int.parse(color.substring(1, 7), radix: 16),
-                      ),
-                      border: Border.all(
-                        width: 2,
-                        color: color == _color
-                            ? Colors.white
-                            : const Color(0xff555555),
+  void _selectColor(String color) {
+    setState(() {
+      _color = color;
+      _preferences.selectColor(color);
+    });
+    unawaited(_run(_preferences.save));
+  }
+
+  Future<void> _pickColor() async {
+    final color = await showEditorColorPicker(
+      context,
+      current: _color,
+      recent: _preferences.recent,
+    );
+    if (color != null && mounted) _selectColor(color);
+  }
+
+  Future<void> _toolSettings(EditorTool tool) async {
+    if (!_preferences.widths.containsKey(tool)) return;
+    setState(() => _tool = tool);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(
+            '${tool.name[0].toUpperCase()}${tool.name.substring(1)} settings',
+          ),
+          content: SizedBox(
+            width: 320,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Semantics(
+                  label:
+                      'Stroke preview, ${_preferences.widths[tool]!.round()} pixels',
+                  child: SizedBox(
+                    width: 280,
+                    height: 80,
+                    child: ColoredBox(
+                      color:
+                          Color(
+                                0xff000000 |
+                                    int.parse(
+                                      _color.substring(1, 7),
+                                      radix: 16,
+                                    ),
+                              ).computeLuminance() <
+                              .15
+                          ? const Color(0xffdddddd)
+                          : const Color(0xff303030),
+                      child: CustomPaint(
+                        painter: StrokePainter(
+                          strokes: [
+                            annotation.Stroke(
+                              id: 'preview',
+                              tool: annotation.Brush.values.byName(tool.name),
+                              color: _color,
+                              width: _preferences.widths[tool]!,
+                              points: const [
+                                annotation.Sample(20, 48, .3),
+                                annotation.Sample(80, 25, .6),
+                                annotation.Sample(160, 52, 1),
+                                annotation.Sample(260, 32, 1),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              SizedBox(
-                width: 110,
-                child: Slider(
-                  value: _width,
-                  min: 1,
-                  max: 32,
-                  divisions: 31,
-                  label: '${_width.round()} px',
-                  onChanged: (v) => setState(() => _width = v),
+                Text('Thickness · ${_preferences.widths[tool]!.round()} px'),
+                Semantics(
+                  label: 'Thickness',
+                  child: Slider(
+                    value: _preferences.widths[tool]!,
+                    min: 1,
+                    max: 32,
+                    divisions: 31,
+                    label: '${_preferences.widths[tool]!.round()} px',
+                    onChanged: (value) {
+                      setState(() => _preferences.widths[tool] = value);
+                      update(() {});
+                    },
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Undo',
-                onPressed:
-                    doc != null &&
-                        client.connected &&
-                        doc.canUndo &&
-                        client.pendingCount == 0
-                    ? () => _run(() => client.undo(doc.id))
-                    : null,
-                icon: const Icon(Icons.undo),
-              ),
-              IconButton(
-                tooltip: 'Redo',
-                onPressed:
-                    doc != null &&
-                        client.connected &&
-                        doc.canRedo &&
-                        client.pendingCount == 0
-                    ? () => _run(() => client.redo(doc.id))
-                    : null,
-                icon: const Icon(Icons.redo),
-              ),
-              if (!_desktop) ...[
-                IconButton(
-                  tooltip: _finger
-                      ? 'Disable finger drawing'
-                      : 'Enable finger drawing',
-                  isSelected: _finger,
-                  onPressed: () => setState(() => _finger = !_finger),
-                  icon: const Icon(Icons.touch_app_outlined),
-                ),
-                const SizedBox(width: 8),
-                _connectionStatus(),
               ],
-            ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
+    await _run(_preferences.save);
+  }
+
+  Widget _toolbar() {
+    final client = _client!, doc = _document;
+    return SizedBox(
+      height: 58,
+      child: Material(
+        color: const Color(0xff353535),
+        child: Row(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  child: Row(
+                    children: [
+                      for (final entry in [
+                        (EditorTool.pen, Icons.edit_outlined, 'Pen'),
+                        (EditorTool.marker, Icons.brush_outlined, 'Marker'),
+                        (
+                          EditorTool.highlighter,
+                          Icons.border_color_outlined,
+                          'Highlighter',
+                        ),
+                        (EditorTool.eraser, Icons.auto_fix_normal, 'Eraser'),
+                        (
+                          EditorTool.pan,
+                          Icons.pan_tool_outlined,
+                          'Pan and zoom',
+                        ),
+                      ])
+                        Tooltip(
+                          message: entry.$3,
+                          triggerMode: TooltipTriggerMode.manual,
+                          child: GestureDetector(
+                            onLongPress:
+                                _preferences.widths.containsKey(entry.$1)
+                                ? () => _toolSettings(entry.$1)
+                                : null,
+                            child: IconButton(
+                              isSelected: _tool == entry.$1,
+                              style: IconButton.styleFrom(
+                                backgroundColor: _tool == entry.$1
+                                    ? const Color(0xff63517f)
+                                    : null,
+                              ),
+                              onPressed: () => setState(() => _tool = entry.$1),
+                              icon: Icon(entry.$2, size: 22),
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        tooltip: 'Tool settings',
+                        onPressed: _preferences.widths.containsKey(_tool)
+                            ? () => _toolSettings(_tool)
+                            : null,
+                        icon: const Icon(Icons.tune, size: 22),
+                      ),
+                      const SizedBox(width: 12),
+                      for (final color in _preferences.quickColors)
+                        IconButton(
+                          tooltip: 'Color ${color.substring(0, 7)}',
+                          onPressed: () => _selectColor(color),
+                          icon: Container(
+                            width: 23,
+                            height: 23,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Color(
+                                0xff000000 |
+                                    int.parse(color.substring(1, 7), radix: 16),
+                              ),
+                              border: Border.all(
+                                width: 2,
+                                color: color == _color
+                                    ? Colors.white
+                                    : const Color(0xff555555),
+                              ),
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        tooltip: 'More colors',
+                        onPressed: _pickColor,
+                        icon: Badge(
+                          backgroundColor: Color(
+                            0xff000000 |
+                                int.parse(_color.substring(1, 7), radix: 16),
+                          ),
+                          child: const Icon(Icons.palette_outlined),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Undo',
+                        onPressed:
+                            doc != null &&
+                                client.connected &&
+                                doc.canUndo &&
+                                client.pendingCount == 0
+                            ? () => _run(() => client.undo(doc.id))
+                            : null,
+                        icon: const Icon(Icons.undo),
+                      ),
+                      IconButton(
+                        tooltip: 'Redo',
+                        onPressed:
+                            doc != null &&
+                                client.connected &&
+                                doc.canRedo &&
+                                client.pendingCount == 0
+                            ? () => _run(() => client.redo(doc.id))
+                            : null,
+                        icon: const Icon(Icons.redo),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (!_desktop) ...[
+              IconButton(
+                tooltip: 'Hide controls',
+                onPressed: () => setState(() => _canvasOnly = true),
+                icon: const Icon(Icons.fullscreen),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 8, right: 16),
+                child: _connectionStatus(),
+              ),
+            ],
+          ],
         ),
       ),
     );

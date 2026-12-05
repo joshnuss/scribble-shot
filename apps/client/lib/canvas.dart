@@ -25,7 +25,6 @@ class AnnotationCanvas extends StatefulWidget {
     required this.onError,
     this.previews = const [],
     this.cursors = const [],
-    this.fingerDrawing = false,
   });
 
   final annotation.Document document;
@@ -35,7 +34,6 @@ class AnnotationCanvas extends StatefulWidget {
   final EditorTool tool;
   final String color;
   final double width;
-  final bool fingerDrawing;
   final Future<void> Function(annotation.Stroke) onStroke;
   final Future<void> Function(Set<String>) onErase;
   final void Function(annotation.Stroke) onPreview;
@@ -51,6 +49,9 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
   final _transform = TransformationController();
   Size? _viewport;
   int? _pointer;
+  PointerDeviceKind? _pointerKind;
+  Duration? _lastPenEvent;
+  final _touches = <int>{};
   annotation.Stroke? _stroke;
   final _erased = <String>{};
   final _saving = <annotation.Stroke>[];
@@ -85,10 +86,33 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
   Offset _position(PointerEvent event) =>
       _transform.toScene(event.localPosition);
 
+  void _observePen(PointerEvent event) {
+    if (event.kind != PointerDeviceKind.stylus &&
+        event.kind != PointerDeviceKind.invertedStylus) {
+      return;
+    }
+    _lastPenEvent = event.timeStamp;
+    // A pen arriving after a palm/finger cancels the uncommitted touch stroke.
+    if (_pointerKind == PointerDeviceKind.touch) _cancelActive();
+  }
+
   void _down(PointerDownEvent event) {
+    _observePen(event);
+    if (event.kind == PointerDeviceKind.touch) {
+      _touches.add(event.pointer);
+      if (_touches.length > 1) {
+        if (_pointerKind == PointerDeviceKind.touch) _cancelActive();
+        return;
+      }
+      // This is a proximity/grace heuristic, not hardware palm rejection.
+      if (_lastPenEvent != null &&
+          event.timeStamp - _lastPenEvent! <
+              const Duration(milliseconds: 500)) {
+        return;
+      }
+    }
     if (_pointer != null ||
         widget.tool == EditorTool.pan ||
-        (event.kind == PointerDeviceKind.touch && !widget.fingerDrawing) ||
         (event.kind == PointerDeviceKind.mouse &&
             event.buttons != kPrimaryMouseButton)) {
       return;
@@ -101,6 +125,7 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
       return;
     }
     _pointer = event.pointer;
+    _pointerKind = event.kind;
     _erasing =
         widget.tool == EditorTool.eraser ||
         event.kind == PointerDeviceKind.invertedStylus;
@@ -140,6 +165,7 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
   }
 
   void _move(PointerEvent event) {
+    _observePen(event);
     if (event.pointer != _pointer) return;
     final sample = _sample(event);
     widget.onCursor(Offset(sample.x, sample.y));
@@ -185,12 +211,15 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
   }
 
   Future<void> _up(PointerUpEvent event) async {
+    _observePen(event);
+    _touches.remove(event.pointer);
     if (event.pointer != _pointer) return;
     _move(event);
     final stroke = _stroke;
     final erased = Set<String>.of(_erased);
     setState(() {
       _pointer = null;
+      _pointerKind = null;
       _stroke = null;
       _erased.clear();
       if (stroke != null) _saving.add(stroke);
@@ -208,11 +237,17 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
   }
 
   void _cancel(PointerCancelEvent event) {
+    _touches.remove(event.pointer);
     if (event.pointer != _pointer) return;
+    _cancelActive();
+  }
+
+  void _cancelActive() {
     if (_stroke case final stroke?) widget.onCancelPreview(stroke.id);
     widget.onCursor(null);
     setState(() {
       _pointer = null;
+      _pointerKind = null;
       _stroke = null;
       _erased.clear();
     });
@@ -242,7 +277,10 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
                   onPointerMove: _move,
                   onPointerUp: _up,
                   onPointerCancel: _cancel,
-                  onPointerHover: (event) => widget.onCursor(_position(event)),
+                  onPointerHover: (event) {
+                    _observePen(event);
+                    widget.onCursor(_position(event));
+                  },
                   child: InteractiveViewer(
                     transformationController: _transform,
                     constrained: false,

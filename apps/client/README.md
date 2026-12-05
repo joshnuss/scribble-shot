@@ -35,12 +35,17 @@ After a Flutter Android build, run the native lifecycle/notification tests from 
 
 - Start the daemon before the Linux app. Both use the same `SCRIBBLESHOT_HOME` or XDG defaults.
   The app reads the configured port; a daemon-only `--port` override is not automatically discovered.
-- Capture temporarily hides the dialog, then resizes it into the editor. Screenshot helpers depend
-  on the desktop environment. Global shortcuts, Open With, drag-and-drop, and automatic editor launch
-  from CLI/MCP are not implemented yet; keep the editor open when using those integrations.
+- Repeated Linux launches focus the capture dialog in the existing process and preserve sessions.
+  `scribbleshot screenshot screen|window|selection` on the **UI executable** captures and opens the
+  editor; use its absolute path in desktop keyboard shortcuts. Capture hides the window temporarily.
+  Helpers depend on the desktop environment. Automatic global-key registration, Open With/drop,
+  and editor auto-launch from the separate daemon CLI/MCP remain unfinished.
 - Pen, marker, highlighter, whole-stroke eraser, pan/zoom, fit, shared undo/redo, transient previews,
-  and PNG export use the shared annotation package. Touch drawing is off by default; the finger
-  button enables it. Physical stylus pressure/palm rejection remain unverified.
+  and PNG export use the shared annotation package. Single-tap selects a tool; long-press or the
+  settings icon opens per-brush thickness/preview. Both finger and pen draw automatically, with
+  pen priority and a 500 ms touch suppression interval. Physical palm rejection remains unverified.
+- Quick colors rank by local stroke usage; the full picker has separate recents, presets, HSV, and
+  hex. Preferences persist locally. Tablet controls collapse together with an obvious restore button.
 - Android pairing persists its credential in secure storage. HTTP is intended only over the encrypted
   Tailscale network or a disposable local test connection, never a public unencrypted network.
 - Android background connection is explicitly enabled from the session menu. One application-owned

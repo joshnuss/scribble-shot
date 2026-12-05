@@ -274,6 +274,127 @@ void main() {
       expect(tester.takeException(), isNull);
       await capture('tablet-editor-shared');
 
+      await until(
+        () =>
+            tester
+                .widget<FilledButton>(
+                  find.ancestor(
+                    of: find.text('Copy to Desktop'),
+                    matching: find.byWidgetPredicate((w) => w is FilledButton),
+                  ),
+                )
+                .onPressed !=
+            null,
+      );
+      await tester.tap(find.text('Copy to Desktop'));
+      await until(() => find.byType(SnackBar).evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getRect(find.byType(SnackBar)).bottom,
+        lessThanOrEqualTo(tester.getRect(find.byTooltip('Pen')).top),
+        reason: 'Clipboard feedback must not cover the drawing toolbar',
+      );
+      await capture('tablet-clipboard-feedback');
+      await tester.tap(find.byTooltip('Undo'));
+      await until(() => desktop!.visibleStrokes(second).isEmpty);
+      await until(
+        () =>
+            tester
+                .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.redo))
+                .onPressed !=
+            null,
+      );
+      await tester.tap(find.byTooltip('Redo'));
+      await until(() => desktop!.visibleStrokes(second).length == 1);
+      ScaffoldMessenger.of(tester.element(find.byType(AnnotationCanvas)))
+          .clearSnackBars();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Marker'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(AlertDialog),
+        findsNothing,
+        reason: 'Ordinary tool selection stays single-tap',
+      );
+      expect(
+        tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).tool,
+        EditorTool.marker,
+      );
+      await tester.longPress(find.byTooltip('Pen'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pen settings'), findsOneWidget);
+      await tester.drag(find.byType(Slider), const Offset(1000, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Thickness · 32 px'), findsOneWidget);
+      await capture('tablet-tool-settings');
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Marker'));
+      await tester.pump();
+      expect(
+        tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).width,
+        8,
+      );
+      await tester.tap(find.byTooltip('Pen'));
+      await tester.pump();
+      expect(
+        tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).width,
+        32,
+      );
+
+      await tester.tap(find.byTooltip('More colors'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '#168a72');
+      await tester.pumpAndSettle();
+      await capture('tablet-color-picker');
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).color,
+        '#168a72ff',
+      );
+      final finger = await tester.createGesture(
+        kind: ui.PointerDeviceKind.touch,
+      );
+      await finger.down(surface.center, timeStamp: const Duration(seconds: 10));
+      await finger.moveTo(
+        surface.center + const Offset(100, 40),
+        timeStamp: const Duration(seconds: 11),
+      );
+      await finger.up(timeStamp: const Duration(seconds: 12));
+      await until(() => desktop!.visibleStrokes(second).length == 2);
+      expect(desktop!.visibleStrokes(second).last.color, '#168a72ff');
+      await capture('tablet-controls');
+
+      final expandedHeight = tester
+          .getSize(find.byType(AnnotationCanvas))
+          .height;
+      await tester.tap(find.byTooltip('Hide controls'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy to Desktop'), findsNothing);
+      expect(find.text('Connected'), findsNothing);
+      expect(find.byTooltip('Pen'), findsNothing);
+      expect(
+        tester.getSize(find.byType(AnnotationCanvas)).height,
+        greaterThan(expandedHeight),
+      );
+      final restore = tester.getRect(find.byTooltip('Show controls'));
+      expect(restore.top, greaterThanOrEqualTo(0));
+      expect(restore.bottom, lessThanOrEqualTo(720));
+      await capture('tablet-canvas-only');
+      await tester.tap(find.byTooltip('Show controls'));
+      await tester.pumpAndSettle();
+      expect(find.text('Copy to Desktop'), findsOneWidget);
+      expect(find.byTooltip('Pen'), findsOneWidget);
+      expect(
+        tester
+            .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+            .document
+            .id,
+        second,
+      );
+
       const windowChannel = MethodChannel('com.scribbleshot/window');
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         windowChannel,
@@ -354,6 +475,50 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1080, 720));
       await tester.pumpAndSettle();
       expect(find.byType(AnnotationCanvas), findsOneWidget);
+
+      // A launcher activation returns to capture without losing the active session.
+      unawaited(
+        tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          windowChannel.name,
+          windowChannel.codec.encodeMethodCall(const MethodCall('showCapture')),
+          (_) {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Take Screenshot'), findsOneWidget);
+      await tester.tap(find.byTooltip('Capture menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Back to editor'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+            .document
+            .id,
+        second,
+      );
+
+      // A fresh process also starts in capture, despite cached/server sessions.
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.binding.setSurfaceSize(const Size(520, 440));
+      await tester.pumpWidget(ScribbleShotApp(connection: settings));
+      await until(
+        () =>
+            find.text('Take Screenshot').evaluate().isNotEmpty &&
+            tester
+                    .widget<FilledButton>(
+                      find.widgetWithText(FilledButton, 'Take Screenshot'),
+                    )
+                    .onPressed !=
+                null,
+      );
+      expect(find.byType(AnnotationCanvas), findsNothing);
+      await tester.tap(find.byTooltip('Capture menu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Back to editor'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

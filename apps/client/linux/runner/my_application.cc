@@ -6,7 +6,8 @@
 
 struct _MyApplication {
   GtkApplication parent_instance;
-  char** dart_entrypoint_arguments;
+  gchar* pending_capture;
+  gboolean dart_ready;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -18,9 +19,18 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
 
 static void window_method(FlMethodChannel* channel, FlMethodCall* call,
                           gpointer user_data) {
-  GtkWindow* window = GTK_WINDOW(user_data);
+  MyApplication* self = MY_APPLICATION(user_data);
+  GtkWindow* window = GTK_WINDOW(
+      gtk_application_get_windows(GTK_APPLICATION(self))->data);
   const gchar* method = fl_method_call_get_name(call);
-  if (g_str_equal(method, "capture") || g_str_equal(method, "editor")) {
+  if (g_str_equal(method, "ready")) {
+    self->dart_ready = TRUE;
+    g_autoptr(FlValue) mode = self->pending_capture == nullptr
+        ? fl_value_new_null() : fl_value_new_string(self->pending_capture);
+    fl_method_call_respond_success(call, mode, nullptr);
+    g_clear_pointer(&self->pending_capture, g_free);
+    return;
+  } else if (g_str_equal(method, "capture") || g_str_equal(method, "editor")) {
     const bool capture = g_str_equal(method, "capture");
     gtk_window_unmaximize(window);
     gtk_widget_set_size_request(GTK_WIDGET(window), capture ? 520 : 720,
@@ -30,6 +40,7 @@ static void window_method(FlMethodChannel* channel, FlMethodCall* call,
   } else if (g_str_equal(method, "hide")) {
     gtk_widget_hide(GTK_WIDGET(window));
   } else if (g_str_equal(method, "show")) {
+    gtk_window_deiconify(window);
     gtk_window_present(window);
   } else if (g_str_equal(method, "minimize")) {
     gtk_window_iconify(window);
@@ -57,6 +68,16 @@ static void window_method(FlMethodChannel* channel, FlMethodCall* call,
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
 
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(application));
+  if (windows != nullptr) {
+    GtkWindow* window = GTK_WINDOW(windows->data);
+    FlMethodChannel* channel = FL_METHOD_CHANNEL(
+        g_object_get_data(G_OBJECT(window), "window-channel"));
+    fl_method_channel_invoke_method(channel, "showCapture", nullptr, nullptr,
+                                   nullptr, nullptr);
+    return;
+  }
+
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
   gtk_window_set_default_size(window, 520, 440);
@@ -75,9 +96,14 @@ static void my_application_activate(GApplication* application) {
 
   gtk_window_set_title(window, "ScribbleShot");
 
+  g_autofree gchar* executable = g_file_read_link("/proc/self/exe", nullptr);
+  if (executable != nullptr) {
+    g_autofree gchar* directory = g_path_get_dirname(executable);
+    g_autofree gchar* icon = g_build_filename(directory, "data", "scribbleshot.png", nullptr);
+    gtk_window_set_icon_from_file(window, icon, nullptr);
+  }
+
   g_autoptr(FlDartProject) project = fl_dart_project_new();
-  fl_dart_project_set_dart_entrypoint_arguments(
-      project, self->dart_entrypoint_arguments);
 
   FlView* view = fl_view_new(project);
   GdkRGBA background_color;
@@ -100,31 +126,53 @@ static void my_application_activate(GApplication* application) {
   g_autoptr(FlMethodChannel) channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(fl_view_get_engine(view)),
       "com.scribbleshot/window", FL_METHOD_CODEC(codec));
+  g_object_set_data_full(G_OBJECT(window), "window-channel",
+                        g_object_ref(channel), g_object_unref);
   fl_method_channel_set_method_call_handler(channel, window_method,
-                                            g_object_ref(window), g_object_unref);
+                                            self, nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
-// Implements GApplication::local_command_line.
-static gboolean my_application_local_command_line(GApplication* application,
-                                                  gchar*** arguments,
-                                                  int* exit_status) {
+// GApplication forwards subsequent invocations to the existing process.
+static int my_application_command_line(GApplication* application,
+                                      GApplicationCommandLine* command_line) {
   MyApplication* self = MY_APPLICATION(application);
-  // Strip out the first argument as it is the binary name.
-  self->dart_entrypoint_arguments = g_strdupv(*arguments + 1);
-
-  g_autoptr(GError) error = nullptr;
-  if (!g_application_register(application, nullptr, &error)) {
-    g_warning("Failed to register: %s", error->message);
-    *exit_status = 1;
-    return TRUE;
+  int argc;
+  g_auto(GStrv) argv = g_application_command_line_get_arguments(command_line, &argc);
+  const gchar* mode = nullptr;
+  if (argc == 3 && g_str_equal(argv[1], "screenshot")) {
+    if (g_str_equal(argv[2], "screen") || g_str_equal(argv[2], "window")) {
+      mode = argv[2];
+    } else if (g_str_equal(argv[2], "selection")) {
+      mode = "region";
+    }
+  }
+  if (argc != 1 && mode == nullptr) {
+    g_application_command_line_printerr(command_line,
+        "Usage: %s [screenshot screen|window|selection]\n", argv[0]);
+    return 2;
   }
 
-  g_application_activate(application);
-  *exit_status = 0;
-
-  return TRUE;
+  if (mode == nullptr ||
+      gtk_application_get_windows(GTK_APPLICATION(application)) == nullptr) {
+    g_application_activate(application);
+  }
+  if (mode != nullptr) {
+    if (self->dart_ready) {
+      GtkWindow* window = GTK_WINDOW(
+          gtk_application_get_windows(GTK_APPLICATION(application))->data);
+      FlMethodChannel* channel = FL_METHOD_CHANNEL(
+          g_object_get_data(G_OBJECT(window), "window-channel"));
+      g_autoptr(FlValue) value = fl_value_new_string(mode);
+      fl_method_channel_invoke_method(channel, "capture", value, nullptr,
+                                     nullptr, nullptr);
+    } else {
+      g_free(self->pending_capture);
+      self->pending_capture = g_strdup(mode);
+    }
+  }
+  return 0;
 }
 
 // Implements GApplication::startup.
@@ -148,14 +196,13 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
-  g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_pointer(&self->pending_capture, g_free);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
 static void my_application_class_init(MyApplicationClass* klass) {
   G_APPLICATION_CLASS(klass)->activate = my_application_activate;
-  G_APPLICATION_CLASS(klass)->local_command_line =
-      my_application_local_command_line;
+  G_APPLICATION_CLASS(klass)->command_line = my_application_command_line;
   G_APPLICATION_CLASS(klass)->startup = my_application_startup;
   G_APPLICATION_CLASS(klass)->shutdown = my_application_shutdown;
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
@@ -172,5 +219,5 @@ MyApplication* my_application_new() {
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",
-                                     G_APPLICATION_NON_UNIQUE, nullptr));
+                                     G_APPLICATION_HANDLES_COMMAND_LINE, nullptr));
 }

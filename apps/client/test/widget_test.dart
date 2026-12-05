@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:scribbleshot/canvas.dart';
+import 'package:scribbleshot/editor_preferences.dart';
 import 'package:scribbleshot_annotation/annotation.dart' as annotation;
 
 void main() {
@@ -26,7 +28,7 @@ void main() {
   );
 
   testWidgets(
-    'drawing converts fitted viewport coordinates and ignores palm input',
+    'drawing accepts mouse and touch but gives an arriving pen priority',
     (tester) async {
       tester.view.reset();
       await tester.binding.setSurfaceSize(const Size(800, 600));
@@ -67,16 +69,95 @@ void main() {
       expect(strokes.single.points.last.x, closeTo(150, 0.001));
       expect(strokes.single.points.last.y, closeTo(75, 0.001));
       expect(strokes.single.width, closeTo(8 / 3.76, 0.001));
-      final palm = await tester.startGesture(
+      final finger = await tester.startGesture(
         const Offset(212, 206),
         pointer: 2,
         kind: PointerDeviceKind.touch,
       );
+      await finger.moveTo(const Offset(500, 300));
+      await finger.up();
+      await tester.pump();
+      expect(strokes, hasLength(2));
+
+      final palm = await tester.startGesture(
+        const Offset(212, 206),
+        pointer: 3,
+      );
+      await palm.moveTo(const Offset(300, 300));
+      final pen = await tester.startGesture(
+        const Offset(400, 300),
+        pointer: 4,
+        kind: PointerDeviceKind.stylus,
+      );
+      await pen.moveTo(const Offset(588, 394));
       await palm.moveTo(const Offset(500, 300));
+      await pen.up(timeStamp: const Duration(seconds: 1));
       await palm.up();
       await tester.pump();
-      expect(strokes, hasLength(1));
+      expect(
+        strokes,
+        hasLength(3),
+        reason: 'The uncommitted touch is replaced by the pen',
+      );
+      expect(strokes.last.points.first.x, closeTo(100, .001));
+      expect(strokes.last.points.last.x, closeTo(150, .001));
+
+      final nearPen = await tester.createGesture(pointer: 5);
+      await nearPen.down(
+        const Offset(212, 206),
+        timeStamp: const Duration(milliseconds: 1499),
+      );
+      await nearPen.moveTo(const Offset(500, 300));
+      await nearPen.up();
+      expect(
+        strokes,
+        hasLength(3),
+        reason: 'Touch is suppressed during the pen grace period',
+      );
+      final afterPen = await tester.createGesture(pointer: 6);
+      await afterPen.down(
+        const Offset(212, 206),
+        timeStamp: const Duration(milliseconds: 1500),
+      );
+      await afterPen.moveTo(const Offset(500, 300));
+      await afterPen.up();
+      await tester.pump();
+      expect(
+        strokes,
+        hasLength(4),
+        reason: 'Finger drawing resumes without a mode switch',
+      );
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'quick colors rank stroke usage separately from recency and persist',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'scribbleshot-preferences-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final preferences = EditorPreferences();
+      await preferences.load(directory);
+      for (var i = 0; i < 3; i++) {
+        preferences.recordStroke('#16a34aff');
+      }
+      preferences.recordStroke('#2563ebff');
+      preferences.selectColor('#e95656ff');
+      expect(preferences.quickColors.take(2), ['#16a34aff', '#2563ebff']);
+      expect(preferences.quickColors, hasLength(5));
+      expect(preferences.recent, ['#e95656ff', '#2563ebff', '#16a34aff']);
+      final firstSave = preferences.save();
+      preferences.widths[EditorTool.pen] = 17;
+      final latestSave = preferences.save();
+      await Future.wait([firstSave, latestSave]);
+      final restored = EditorPreferences();
+      await restored.load(directory);
+      expect(restored.quickColors.take(2), ['#16a34aff', '#2563ebff']);
+      expect(restored.recent, ['#e95656ff', '#2563ebff', '#16a34aff']);
+      expect(restored.widths[EditorTool.pen], 17);
+      expect(restored.widths[EditorTool.highlighter], 20);
     },
   );
 

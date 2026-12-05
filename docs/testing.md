@@ -1,7 +1,9 @@
 # Early test build — 0.1.0
 
 This checkpoint is for testing, not a production release. Use disposable screenshots first.
-No physical Android device, screen-off delivery, or real Tailscale path has been tested yet.
+Linux Mint/Cinnamon capture and a Samsung SM-X520 tablet have been paired over Tailscale;
+tablet drawing and Copy to Desktop reached the desktop. Screen-off delivery and physical
+pressure/palm-contact behavior still need testing.
 
 ## Linux desktop
 
@@ -23,6 +25,21 @@ Keep that terminal running. In a second terminal in the same directory:
 ```sh
 ./ui/scribbleshot
 ```
+
+Launching again focuses the compact capture dialog without discarding open sessions. Its menu
+offers **Back to editor**. Desktop keyboard shortcuts can run these commands with an absolute path:
+
+```sh
+./ui/scribbleshot screenshot screen
+./ui/scribbleshot screenshot window
+./ui/scribbleshot screenshot selection
+```
+
+These commands reuse the app, hide it during capture, and show the editor afterward. The daemon
+must be running. Busy captures ignore additional launch requests. Shortcut bindings are configured
+in your desktop's keyboard settings; the app does not register global keys itself. A launcher must
+invoke the UI executable, not just start an already-running systemd service. The desktop icon is
+provided at `ui/data/scribbleshot.png`.
 
 `doctor` reports capture and clipboard helpers. X11 testing used `scrot` and `xclip`. Wayland needs
 appropriate tools for its compositor (for example Spectacle, or grim/slurp and wl-clipboard); it is
@@ -62,8 +79,11 @@ while disconnected appear as sessions on reconnect but do not generate catch-up 
 
 1. Keep both editors open. Capture a small window on Linux. Confirm it appears as a new tab on the
    tablet without interrupting another active tab. Desktop capture should expand into the editor.
-2. Draw with the stylus; confirm desktop updates. Undo on desktop and redo on tablet. Finger drawing
-   starts disabled; use the finger tool only if wanted. Test pressure and accidental palm contact.
+2. Draw with the stylus; confirm desktop updates. Undo on desktop and redo on tablet. Finger and pen
+   drawing are both enabled. Pen events cancel an unfinished touch stroke and suppress new touch
+   drawing for 500 ms after the last pen event. This heuristic is **not proven palm rejection**:
+   a palm stroke completed before any pen event cannot be recognized afterward. Test physical
+   pressure and palm contact before relying on this mode.
 3. Choose **Copy to Desktop** on the tablet and paste into a desktop image application. Verify both
    original pixels and annotations. Export PNG from the desktop menu and confirm the session remains.
 4. Disconnect the tablet, draw a stroke, then reconnect. Confirm the pending indicator clears and the
@@ -75,8 +95,20 @@ while disconnected appear as sessions on reconnect but do not generate catch-up 
 For failures, record device/OS, X11 or Wayland, step, expected/actual result, and whether both Tailscale
 and ScribbleShot reported connected. Do not share pairing tokens, private screenshots, or full config.
 
+## Editor controls
+
+- Tap a tool once to select it. Long-press Pen, Marker, or Highlighter, or use the sliders icon,
+  to open its thickness slider and live stroke preview. Each brush remembers its own thickness.
+  The eraser removes whole strokes; it has no thickness setting.
+- Five quick colors rank by completed local stroke count, with stable ties. Undo does not subtract
+  usage. **More colors** offers 42 presets, HSV sliders, and hex input. Its separate Recent colors
+  section lists the last ten distinct selected/used colors, newest first. Preferences persist on
+  this device and do not change the other device's palette.
+- Tablet **Hide controls** collapses tabs, toolbar, and status together. The visible lower-left
+  **Show controls** button restores them. Clipboard feedback stays above the drawing toolbar.
+
 ## Known unfinished integration
 
-Global shortcuts, Open With, drag-and-drop, CLI/MCP editor auto-launch, distribution installers,
-production signing, and physical-device compatibility remain unfinished. The TypeScript MCP tools
+Automatic global-key registration, Open With, drag-and-drop, daemon CLI/MCP editor auto-launch,
+distribution installers, production signing, and broader device compatibility remain unfinished. The TypeScript MCP tools
 already create sessions through the running daemon; keep both apps running to try that workflow.

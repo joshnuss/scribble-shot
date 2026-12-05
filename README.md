@@ -26,9 +26,12 @@ and pass automated checks. Linux and Android release-mode test builds are availa
   X11 capture, drawing, undo/redo, clipboard/export, and offline reconnect were exercised locally.
 - Android notification bridge and opt-in foreground service build and pass lifecycle/permission tests.
   The ARM64 APK is debug-key signed for testing; the Linux bundle is not a universal installer.
-- Still unfinished: global shortcuts, Open With/drop, CLI/MCP editor auto-launch, production packaging.
-- Physical Android background delivery, stylus behavior, Tailscale networking, and desktop capture
-  compatibility have **not** been validated on the user's devices.
+- Linux UI launches reuse the capture dialog; screenshot commands can be bound to desktop shortcuts.
+  Both editors have a full color picker, usage-ranked quick colors, and per-brush thickness previews.
+- Still unfinished: automatic shortcut registration, Open With/drop, daemon CLI/MCP editor auto-launch,
+  production packaging. The MCP companion is built/tested separately, not bundled with the Linux UI.
+- Linux Mint/Cinnamon and Samsung SM-X520 pairing, tablet edits, and Copy to Desktop were exercised
+  over Tailscale. Physical pressure/palm behavior and Android screen-off delivery remain unverified.
 
 An earlier orb migration lost the original unpushed checkout. Results above are from this restored
 checkout, not the lost implementation. The design wireframes are separate from runnable app UI.
