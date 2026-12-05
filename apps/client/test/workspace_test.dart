@@ -60,6 +60,20 @@ void main() {
         temporary = await Directory.systemTemp.createTemp(
           'scribbleshot-workspace-',
         );
+        // Gate the external clipboard helper so success cannot precede its acknowledgement.
+        final helper = File('${temporary!.path}/helpers/xclip');
+        await helper.parent.create();
+        await helper.writeAsString(r'''#!/bin/sh
+cat > "$SCRIBBLESHOT_TEST_CLIPBOARD"
+[ -e "$SCRIBBLESHOT_TEST_FAIL" ] && exit 1
+i=0
+while [ ! -e "$SCRIBBLESHOT_TEST_ACK" ]; do
+  i=$((i+1))
+  [ "$i" -gt 500 ] && exit 1
+  sleep .02
+done
+''');
+        await Process.run('chmod', ['700', helper.path]);
         final reservation = await ServerSocket.bind(
           InternetAddress.loopbackIPv4,
           0,
@@ -69,7 +83,16 @@ void main() {
         daemon = await Process.start(
           File('../../target/debug/scribbleshot').absolute.path,
           ['--port', '$port', 'serve', '--listen', '127.0.0.1'],
-          environment: {'SCRIBBLESHOT_HOME': '${temporary!.path}/daemon'},
+          environment: {
+            ...Platform.environment,
+            'SCRIBBLESHOT_HOME': '${temporary!.path}/daemon',
+            'DISPLAY': ':clipboard-test',
+            'PATH': '${helper.parent.path}:${Platform.environment['PATH']}',
+            'SCRIBBLESHOT_TEST_CLIPBOARD': '${temporary!.path}/clipboard.png',
+            'SCRIBBLESHOT_TEST_ACK': '${temporary!.path}/clipboard-ack',
+            'SCRIBBLESHOT_TEST_FAIL': '${temporary!.path}/clipboard-fail',
+          }..remove('WAYLAND_DISPLAY'),
+          includeParentEnvironment: false,
         );
         unawaited(daemon!.stdout.drain<void>());
         unawaited(daemon!.stderr.drain<void>());
@@ -287,14 +310,39 @@ void main() {
             null,
       );
       await tester.tap(find.text('Copy to Desktop'));
-      await until(() => find.byType(SnackBar).evaluate().isNotEmpty);
-      await tester.pumpAndSettle();
+      await until(() => File('${temporary!.path}/clipboard.png').existsSync());
+      expect(find.text('Copying…'), findsOneWidget);
       expect(
-        tester.getRect(find.byType(SnackBar)).bottom,
-        lessThanOrEqualTo(tester.getRect(find.byTooltip('Pen')).top),
-        reason: 'Clipboard feedback must not cover the drawing toolbar',
+        find.text('Copied'),
+        findsNothing,
+        reason: 'Dispatch is not clipboard success',
       );
-      await capture('tablet-clipboard-feedback');
+      await capture('tablet-copy-pending');
+      await tester.tap(find.text('Layout review'));
+      await tester.pump();
+      expect(
+        find.text('Copying…'),
+        findsNothing,
+        reason: 'Copy feedback belongs to the requested session',
+      );
+      await tester.tap(find.text('Another screenshot'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 31));
+      expect(find.text('Retry copy'), findsOneWidget);
+      expect(find.text('Copied'), findsNothing);
+      await tester.runAsync(
+        () => File('${temporary!.path}/clipboard-ack').writeAsString('ack'),
+      );
+      await until(() => find.text('Copied').evaluate().isNotEmpty);
+      expect(find.byType(SnackBar), findsNothing);
+      await tester.pumpAndSettle();
+      await capture('tablet-copy-confirmed');
+      await tester.runAsync(() async {
+        expect(
+          await File('${temporary!.path}/clipboard.png').readAsBytes(),
+          await desktop!.request('GET', '/v1/docs/$second/export.png'),
+        );
+      });
       await tester.tap(find.byTooltip('Undo'));
       await until(() => desktop!.visibleStrokes(second).isEmpty);
       await until(
@@ -306,8 +354,23 @@ void main() {
       );
       await tester.tap(find.byTooltip('Redo'));
       await until(() => desktop!.visibleStrokes(second).length == 1);
-      ScaffoldMessenger.of(tester.element(find.byType(AnnotationCanvas)))
-          .clearSnackBars();
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text('Copy to Desktop'), findsOneWidget);
+      await tester.runAsync(
+        () => File('${temporary!.path}/clipboard-fail').writeAsString('fail'),
+      );
+      await tester.tap(find.text('Copy to Desktop'));
+      await until(() => find.text('Retry copy').evaluate().isNotEmpty);
+      expect(find.text('Copied'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      await tester.pumpAndSettle();
+      await capture('tablet-copy-failed');
+      await tester.runAsync(
+        () => File('${temporary!.path}/clipboard-fail').delete(),
+      );
+      await tester.tap(find.text('Retry copy'));
+      await until(() => find.text('Copied').evaluate().isNotEmpty);
+      await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byTooltip('Marker'));

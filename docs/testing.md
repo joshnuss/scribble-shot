@@ -105,7 +105,10 @@ and ScribbleShot reported connected. Do not share pairing tokens, private screen
   section lists the last ten distinct selected/used colors, newest first. Preferences persist on
   this device and do not change the other device's palette.
 - Tablet **Hide controls** collapses tabs, toolbar, and status together. The visible lower-left
-  **Show controls** button restores them. Clipboard feedback stays above the drawing toolbar.
+  **Show controls** button restores them.
+- Copy shows **Copying…** while awaiting the desktop, then a checkmark and **Copied** for two seconds
+  after the matching acknowledgement. Failures/disconnection or 30 seconds without confirmation
+  show **Retry copy** with error details in its tooltip. No clipboard snackbar covers the canvas.
 
 ## Known unfinished integration
 

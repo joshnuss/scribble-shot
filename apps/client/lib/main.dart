@@ -74,6 +74,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final _code = TextEditingController();
   final _preferences = EditorPreferences();
   String? _startupError, _active, _requestedDocument, _pendingCapture;
+  String? _copyRequest, _copyDocument, _copyError;
+  Timer? _copyTimer;
+  bool _copyPending = false, _copied = false;
   bool _loading = true, _busy = false, _capture = true, _background = false;
   bool _notifications = false, _canvasOnly = false, _includePointer = false;
   String _mode = 'screen', _color = '#e95656ff';
@@ -121,6 +124,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     _changes = client.changes.listen((_) {
       if (!mounted) return;
       final docs = client.documents;
+      if (!client.connected && _copyPending) {
+        _finishCopy(
+          error: 'Disconnected before the desktop confirmed the copy.',
+        );
+      }
       _images.removeWhere((id, _) => !docs.containsKey(id));
       if (docs.containsKey(_requestedDocument)) {
         _active = _requestedDocument;
@@ -155,11 +163,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           _showEditor();
         }
       } else if (event['type'] == 'clipboard_result') {
-        _message(
-          event['ok'] == true
-              ? 'Copied to the desktop clipboard'
-              : 'Copy failed: ${event['error']}',
-        );
+        if (event['requestId'] == _copyRequest) {
+          _finishCopy(
+            error: event['ok'] == true
+                ? null
+                : 'Copy failed: ${event['error']}',
+          );
+        }
       } else if ([
         'client_error',
         'rejected',
@@ -230,6 +240,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     AndroidBridge.onDocumentOpened(null);
     DesktopBridge.onLaunch(null);
+    _copyTimer?.cancel();
     unawaited(_changes?.cancel());
     unawaited(_events?.cancel());
     unawaited(_client?.dispose());
@@ -242,6 +253,40 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message.toString())));
+  }
+
+  void _copyImage(String docId) => unawaited(
+    _run(() {
+      final request = _client!.copyToDesktop(docId);
+      _copyTimer?.cancel();
+      setState(() {
+        _copyRequest = request;
+        _copyDocument = docId;
+        _copyPending = true;
+        _copied = false;
+        _copyError = null;
+      });
+      _copyTimer = Timer(const Duration(seconds: 30), () {
+        _finishCopy(
+          error: 'The desktop has not confirmed the copy. You can retry.',
+        );
+      });
+    }),
+  );
+
+  void _finishCopy({String? error}) {
+    if (!mounted) return;
+    _copyTimer?.cancel();
+    setState(() {
+      _copyPending = false;
+      _copied = error == null;
+      _copyError = error;
+    });
+    if (_copied) {
+      _copyTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted) setState(() => _copied = false);
+      });
+    }
   }
 
   Future<void> _run(FutureOr<void> Function() action) async {
@@ -837,6 +882,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   Widget _editor() {
     final client = _client!, doc = _document;
+    final copying = _copyDocument == doc?.id && _copyPending;
+    final copied = _copyDocument == doc?.id && _copied;
+    final copyError = _copyDocument == doc?.id ? _copyError : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -886,19 +934,47 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: FilledButton.icon(
-                      onPressed:
-                          doc != null &&
-                              client.connected &&
-                              client.pendingCount == 0
-                          ? () => _run(() {
-                              client.copyToDesktop(doc.id);
-                            })
-                          : null,
-                      icon: const Icon(Icons.copy, size: 18),
-                      label: Text(
-                        _desktop ? 'Copy image' : 'Copy to Desktop',
-                        maxLines: 1,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Tooltip(
+                        message:
+                            copyError ??
+                            'Copy the annotated image to the desktop clipboard',
+                        child: FilledButton.icon(
+                          key: const ValueKey('copy-to-desktop'),
+                          style: FilledButton.styleFrom(
+                            minimumSize: Size(_desktop ? 150 : 185, 40),
+                          ),
+                          onPressed:
+                              doc != null &&
+                                  client.connected &&
+                                  client.pendingCount == 0 &&
+                                  !_copyPending
+                              ? () => _copyImage(doc.id)
+                              : null,
+                          icon: Icon(
+                            copying
+                                ? Icons.hourglass_top
+                                : copied
+                                ? Icons.check
+                                : copyError != null
+                                ? Icons.error_outline
+                                : Icons.copy,
+                            size: 18,
+                          ),
+                          label: Text(
+                            copying
+                                ? 'Copying…'
+                                : copied
+                                ? 'Copied'
+                                : copyError != null
+                                ? 'Retry copy'
+                                : _desktop
+                                ? 'Copy image'
+                                : 'Copy to Desktop',
+                            maxLines: 1,
+                          ),
+                        ),
                       ),
                     ),
                   ),
