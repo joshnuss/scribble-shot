@@ -45,10 +45,31 @@ The integration suite uses disposable directories and actual loopback HTTP/WebSo
 The new GitHub Backend workflow runs the test suite and strict Clippy on pushes and pull requests.
 These are correctness checks, not measurements of the product's latency or battery targets.
 
+## Shared Dart client recovery — 2026-12-04
+
+`packages/annotation` now supplies immutable document/stroke models, shared polygon geometry, whole-stroke
+hit testing, and the native HTTP/WebSocket sync client without a Flutter dependency. It saves completed
+strokes and erases before sending, retains their operation IDs across restart, and replays them in order
+after the welcome snapshot. Undo, redo, close, and clipboard requests require a live connection and are
+not queued offline. A changed server identity stops replay and preserves pending work for the host to
+resolve. Tokens are never written into the document cache.
+
+Executed `dart analyze --fatal-infos`, `dart format --output=none --set-exit-if-changed lib test`, and
+`dart test` using Dart 3.14.0. The 15 Dart tests cover shared geometry/message fixtures, tapered eraser
+boundaries, saved-but-unacknowledged edits, revision-gap reconciliation, failed disk writes, identity
+mismatch, and preview/cursor expiry. Two integration cases launch the actual Rust executable and use
+two Dart clients to verify shared undo/redo, ordered offline replay after client restart, cached images
+while the server is down, and automatic reconnect after killing/restarting the daemon process.
+
+To run from the repository root, first `cargo build --workspace --locked`; then in
+`packages/annotation` run `dart pub get --enforce-lockfile`, `dart analyze --fatal-infos`, and `dart test`.
+The Backend CI workflow now runs these cross-language tests as well. This verifies protocol behavior on
+loopback, not Flutter rendering, touch input, Tailscale latency, or Android background execution.
+
 ## Remaining implementation and device experiments
 
 - [x] Restore and validate the Rust daemon, CLI, and shared fixture baseline.
-- [ ] Restore the pure Dart protocol, sync client, and durable pending-operation queue; run the same
+- [x] Restore the pure Dart protocol, sync client, and durable pending-operation queue; run the same
   protocol and geometry fixtures against both languages.
 - [ ] Restore the shared Flutter canvas and desktop/tablet editors using the reviewed design.
 - [ ] Restore Android notifications and the foreground-service experiment. On a real tablet, test screen
@@ -56,6 +77,8 @@ These are correctness checks, not measurements of the product's latency or batte
 - [ ] Test stylus pressure, hover, palm rejection, and local rendering responsiveness on physical hardware.
 - [ ] Test Linux capture modes, clipboard paste/copy, global shortcuts, Open With, and editor activation
   on the user's Wayland or X11 desktop.
+- [ ] Add the local TypeScript MCP companion with screenshot-capture and send-existing-image tools,
+  routed through the daemon into the same tablet annotation/notification workflow.
 - [ ] Build a sideloadable APK and Linux desktop bundle with installation instructions.
 - [ ] Exercise screenshot → tablet notification → annotation → desktop clipboard on real devices;
   measure delivery, sync, and export latency plus background battery consumption.

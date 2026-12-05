@@ -107,6 +107,19 @@ Support:
 
 Opening an image should create a new annotation session and synchronize it with the tablet.
 
+### MCP assistant integration
+
+Provide a local MCP companion so a chat assistant can respond to requests such as “send it to my tablet.”
+It should expose tools to take a desktop screenshot and to send an existing screenshot or image into
+ScribbleShot. Both actions create a normal annotation session through the desktop daemon; existing
+tablet delivery, background notification, and tap-to-annotate behavior apply. Do not create a second
+document store or add a cloud relay for this integration.
+
+Implement the MCP companion in TypeScript, as requested by the user. It runs on the desktop,
+where it can access screenshot files and authenticate to the local daemon. A remote
+chat client must connect to that local MCP integration; it cannot reference its own private filesystem
+as if those files were on the desktop.
+
 ## 6. Annotation interface
 
 Both desktop and tablet should support editing annotations.

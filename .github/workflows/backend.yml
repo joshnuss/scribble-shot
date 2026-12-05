@@ -18,3 +18,15 @@ jobs:
           components: clippy
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.14.0
+      - run: dart pub get --enforce-lockfile
+        working-directory: packages/annotation
+      - run: dart format --output=none --set-exit-if-changed lib test
+        working-directory: packages/annotation
+      - run: dart analyze --fatal-infos
+        working-directory: packages/annotation
+      - run: dart test
+        working-directory: packages/annotation

@@ -7,15 +7,17 @@ The desktop hosts document state; both devices edit structured strokes with shar
 
 ## Current status: runnable backend, editors still missing
 
-The Rust daemon and CLI build and pass the restored unit tests and new HTTP/WebSocket integration tests.
-The Flutter desktop and Android clients are not yet restored, so this is **not a finished application**.
+The Rust daemon, CLI, and shared Dart sync package build and pass unit and cross-language integration
+tests. The Flutter editors are not yet restored, so this is **not a finished application**.
 
 - Working backend: authenticated image import, shared document state, stroke previews, undo/redo,
   operation deduplication, persistence, pairing, and PNG export. The CLI exposes these HTTP commands.
 - Verified locally: two test clients edit through real WebSockets; history and deduplication survive a
   daemon-state reload; original image pixels remain unchanged after export; pairing restricts tablet
   access to desktop-only endpoints. See [experiment results and remaining work](docs/experiments.md).
-- Not yet restored: the Dart sync package, offline pending queue, Flutter editors, and Android service.
+- Working shared client: matching stroke geometry, durable offline edits, optimistic document state,
+  reconnect/reconciliation, live previews/cursors, and hash-verified offline image caching.
+- Not yet restored: Flutter editors and Android service. The TypeScript MCP companion is also pending.
 - Not yet built: Android APK or Linux desktop installer.
 - Physical Android background delivery, stylus behavior, Tailscale networking, and desktop capture
   compatibility have **not** been validated on the user's devices.
