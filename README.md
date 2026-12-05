@@ -5,10 +5,11 @@
 A Linux desktop and Android tablet annotation workspace, connected directly over Tailscale.
 The desktop hosts document state; both devices edit structured strokes with shared undo/redo.
 
-## Current status: runnable backend, editors still missing
+## Current status: early desktop and Android test builds
 
-The Rust daemon, CLI, and shared Dart sync package build and pass unit and cross-language integration
-tests. The Flutter editors are not yet restored, so this is **not a finished application**.
+The Rust daemon, CLI, shared Dart sync package, Flutter editors, and TypeScript MCP companion build
+and pass automated checks. Linux and Android release-mode test builds are available; this is
+**not a finished application**. See [installation and device testing](docs/testing.md).
 
 - Working backend: authenticated image import, shared document state, stroke previews, undo/redo,
   operation deduplication, persistence, pairing, and PNG export. The CLI exposes these HTTP commands.
@@ -20,8 +21,12 @@ tests. The Flutter editors are not yet restored, so this is **not a finished app
 - Working [TypeScript MCP companion](apps/mcp/README.md): local stdio tools for desktop capture and
   importing an existing image from a desktop path or base64. Real MCP-to-daemon integration tests pass;
   session creation does not confirm tablet notification delivery.
-- In progress: Flutter editors and Android service.
-- Not yet built: Android APK or Linux desktop installer.
+- Working Flutter editor: compact Linux capture dialog expands into an editor; both platforms share
+  annotation tools, tabs, history, offline edits, and desktop clipboard requests. Linux release-mode
+  X11 capture, drawing, undo/redo, clipboard/export, and offline reconnect were exercised locally.
+- Android notification bridge and opt-in foreground service build and pass lifecycle/permission tests.
+  The ARM64 APK is debug-key signed for testing; the Linux bundle is not a universal installer.
+- Still unfinished: global shortcuts, Open With/drop, CLI/MCP editor auto-launch, production packaging.
 - Physical Android background delivery, stylus behavior, Tailscale networking, and desktop capture
   compatibility have **not** been validated on the user's devices.
 
@@ -71,5 +76,7 @@ which is useful for disposable development data. Never commit tokens, paired-dev
 - [Protocol v1](packages/protocol/protocol.md)
 - [Desktop framework decision](docs/decisions/0001-desktop-ui-flutter-client.md)
 - [UI design references](docs/design/README.md)
+- [Client build and runtime notes](apps/client/README.md)
+- [Early test installation and device checklist](docs/testing.md)
 
 Architectural documents describe intended behavior and may be ahead of the restored implementation.

@@ -1,0 +1,26 @@
+name: scribbleshot
+description: Cross-device screenshot annotation for Linux and Android.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  scribbleshot_annotation:
+    path: ../../packages/annotation
+  crypto: ^3.0.8
+  path_provider: ^2.1.6
+  file_selector: ^1.1.0
+  flutter_secure_storage: ^11.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

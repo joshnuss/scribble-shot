@@ -1,6 +1,6 @@
 # Implementation checkpoints and experiments
 
-The backend is runnable and tested; the desktop and Android editors are not yet restored.
+The backend and Flutter editors are runnable; Linux and Android test builds compile.
 These results describe the current checkout, not the implementation lost during the earlier orb migration.
 
 ## Backend recovery — 2026-12-04
@@ -81,12 +81,43 @@ credential leakage, capture argument/error routing, and a lost response after do
 does not trigger a duplicate request. `npm audit --omit=dev` reported zero vulnerabilities.
 Graphical capture success, an assistant host setup, and physical tablet notifications remain untested.
 
+## Flutter editors and Android bridge — 2026-12-05
+
+Both editors now use the shared Dart sync client and renderer. Linux capture starts in a 520×460
+dialog and expands to a 1080×720 editor. Android has no desktop title/footer bars. Incoming sessions
+do not interrupt the active tab; notification taps select their document. Touch drawing is opt-in.
+
+Executed checks:
+
+- Flutter 3.50.1 / Dart 3.14.0: `flutter analyze --fatal-infos` clean; all 9 Flutter tests pass.
+  Canvas tests cover image-space coordinates, touch rejection, cancellation, erasure, and highlighter
+  pixels. The workspace test runs a real Rust daemon plus a second Dart client and exercises tablet
+  tab selection, simulated stylus edits, shared undo/redo, and background notification bridge calls.
+- Native Android: 17 Robolectric tests pass; lint has zero errors (9 warnings). These cover notification
+  permission/service/tap behavior, not a physical device's process scheduler or Flutter engine reattachment.
+- `flutter build linux --release` and `flutter build apk --release --target-platform android-arm64`
+  succeed. APK signature verification succeeds; its certificate is Android Debug, not production signing.
+- In Xvfb/Openbox, the actual Linux release app captured a 960×540 fixture window through scrot,
+  expanded from dialog to editor, drew a seven-point check mark, undid and redid it, and copied PNG.
+  Clipboard bytes exactly matched CLI PNG export (SHA-256
+  `41d30d62275f5a44f261cae4f40cc7dd9de97e4b66edc5d40fb735f47b2baf6b`).
+- Stopped the disposable daemon, drew in the native editor while offline, restarted the daemon, and
+  verified that the previously empty session contained exactly one stroke at revision 1.
+- Inspected captures of the release capture dialog, editor, and offline state, and a recording of
+  pointer movement, drawing, undo/redo, session menu, and copy. Tablet imagery is a Flutter test render,
+  not a device screenshot. Physical stylus and screen-off notification delivery remain unverified.
+
+The Android service is explicit opt-in, keeps the application's single Flutter engine alive, and has
+a persistent Stop action. It deliberately does not auto-restart after process death. Reopen and enable
+it again. This experiment uses direct Tailscale connectivity, not cloud push. There is no reconnect
+notification catch-up. See [test installation and remaining limits](testing.md).
+
 ## Remaining implementation and device experiments
 
 - [x] Restore and validate the Rust daemon, CLI, and shared fixture baseline.
 - [x] Restore the pure Dart protocol, sync client, and durable pending-operation queue; run the same
   protocol and geometry fixtures against both languages.
-- [ ] Restore the shared Flutter canvas and desktop/tablet editors using the reviewed design.
+- [x] Restore the shared Flutter canvas and desktop/tablet editors using the reviewed design.
 - [ ] Restore Android notifications and the foreground-service experiment. On a real tablet, test screen
   off, Doze, Tailscale availability, reconnect, notification permission, and tap-to-document navigation.
 - [ ] Test stylus pressure, hover, palm rejection, and local rendering responsiveness on physical hardware.
@@ -94,7 +125,7 @@ Graphical capture success, an assistant host setup, and physical tablet notifica
   on the user's Wayland or X11 desktop.
 - [x] Add the local TypeScript MCP companion with screenshot-capture and send-existing-image tools,
   routed through the daemon into the same tablet annotation/notification workflow.
-- [ ] Build a sideloadable APK and Linux desktop bundle with installation instructions.
+- [x] Build a sideloadable APK and Linux desktop bundle with installation instructions.
 - [ ] Exercise screenshot → tablet notification → annotation → desktop clipboard on real devices;
   measure delivery, sync, and export latency plus background battery consumption.
 
