@@ -40,6 +40,10 @@ class ScribbleShotApplication : Application() {
                 KeepAliveService.stop(this)
                 result.success(null)
             }
+            "playArrivalSound" -> {
+                BackgroundNotifications.playArrivalSound(this)
+                result.success(null)
+            }
             "notifyDocument" -> {
                 val id = call.argument<String>("id")
                 val title = call.argument<String>("title")

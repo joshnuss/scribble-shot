@@ -51,6 +51,7 @@ void main() {
       expect(await AndroidBridge.isEnabled(), isFalse);
       await AndroidBridge.stop();
       await AndroidBridge.notifyDocument('id', 'title');
+      await AndroidBridge.playArrivalSound();
       expect(await AndroidBridge.initialDocument(), isNull);
       AndroidBridge.onDocumentOpened((_) => fail('Unexpected callback'));
     }
@@ -65,12 +66,14 @@ void main() {
       expect(await AndroidBridge.initialDocument(), 'cold-start-document');
       expect(await AndroidBridge.isEnabled(), isTrue);
       await AndroidBridge.stop();
+      await AndroidBridge.playArrivalSound();
       expect(calls.map((call) => call.method), [
         'start',
         'notifyDocument',
         'initialDocument',
         'isEnabled',
         'stop',
+        'playArrivalSound',
       ]);
       expect(calls[1].arguments, {'id': 'doc / 1', 'title': 'A screenshot'});
     },

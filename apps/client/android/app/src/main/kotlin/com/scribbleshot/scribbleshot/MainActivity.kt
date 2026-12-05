@@ -30,6 +30,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         isForeground = false
+        BackgroundNotifications.stopArrivalSound()
         super.onPause()
     }
 

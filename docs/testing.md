@@ -112,12 +112,17 @@ and ScribbleShot reported connected. Do not share pairing tokens, private screen
   pointer. Finger and stylus drawing remain unchanged.
 - Tablet **Hide controls** collapses tabs, toolbar, and status together. The visible lower-left
   **Show controls** button restores them.
+- A foreground tablet plays one short cue after receiving a new image's original bytes. Android
+  notification permission, the New documents channel sound, volume, mute, and DND can suppress it.
+  Background notifications supply their own sound; reopening tabs or reconnecting does not replay cues.
+  Physical audio and mute/DND behavior still need validation on the tablet.
 - Copy shows **Copying…** while awaiting the desktop, then a checkmark and **Copied** for two seconds
   after the matching acknowledgement. Failures/disconnection or 30 seconds without confirmation
   show **Retry copy** with error details in its tooltip. No clipboard snackbar covers the canvas.
 
 ## Known unfinished integration
 
-Automatic global-key registration, Open With, drag-and-drop, daemon CLI/MCP editor auto-launch,
+Automatic global-key registration, Open With, drag-and-drop, daemon CLI editor auto-launch,
 distribution installers, production signing, and broader device compatibility remain unfinished. The TypeScript MCP tools
-already create sessions through the running daemon; keep both apps running to try that workflow.
+create sessions through the running daemon without opening the desktop editor. Keep the daemon running
+and the tablet connected to try acknowledged delivery.

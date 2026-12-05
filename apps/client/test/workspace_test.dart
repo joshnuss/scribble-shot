@@ -24,10 +24,12 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       const channel = MethodChannel('com.scribbleshot/background');
       final notifications = <String>[];
+      var arrivalSounds = 0;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
         call,
       ) async {
         if (call.method == 'isEnabled' || call.method == 'start') return true;
+        if (call.method == 'playArrivalSound') arrivalSounds++;
         if (call.method == 'notifyDocument') {
           notifications.add((call.arguments as Map)['id'] as String);
         }
@@ -244,8 +246,10 @@ done
             .evaluate()
             .isNotEmpty,
       );
+      await until(() => find.text('Connected').evaluate().isNotEmpty);
       final first = await import('Layout review');
       await until(() => find.byType(AnnotationCanvas).evaluate().isNotEmpty);
+      await until(() => arrivalSounds == 1);
       expect(
         find.text('ScribbleShot'),
         findsNothing,
@@ -262,6 +266,7 @@ done
 
       final second = await import('Another screenshot');
       await until(() => find.text('Another screenshot').evaluate().isNotEmpty);
+      await until(() => arrivalSounds == 2);
       expect(
         tester
             .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
@@ -585,6 +590,11 @@ done
       await tester.pumpAndSettle();
       expect(desktop!.documents.keys, containsAll([first, second, third]));
 
+      expect(
+        arrivalSounds,
+        2,
+        reason: 'Tab restores, background notifications, and resume do not replay cues',
+      );
       final priorStrokes = desktop!
           .visibleStrokes(second)
           .map((s) => s.id)
@@ -624,6 +634,7 @@ done
         'opened',
         reason: 'Receipt requires the tablet to render the new image',
       );
+      await until(() => arrivalSounds == 3);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       final newest = await import('Newest MCP delivery', mcp: true);
       await until(() => notifications.contains(newest));
@@ -666,6 +677,11 @@ done
       expect(
         desktop!.visibleStrokes(second).map((s) => s.id).toList(),
         priorStrokes,
+      );
+      expect(
+        arrivalSounds,
+        3,
+        reason: 'A background notification must not chime again on resume',
       );
 
       const windowChannel = MethodChannel('com.scribbleshot/window');

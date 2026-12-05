@@ -48,6 +48,13 @@ class AndroidBridge {
     });
   }
 
+  /// One foreground cue after a new original image is received. Native code
+  /// respects notification-channel sound, ringer volume, mute, and DND settings.
+  static Future<void> playArrivalSound() async {
+    if (!_isAndroid) return;
+    await _channel.invokeMethod<void>('playArrivalSound');
+  }
+
   /// Consumes a pending notification tap after activity/engine recreation.
   /// Register [onDocumentOpened] too; either route can deliver the startup tap.
   static Future<String?> initialDocument() async {

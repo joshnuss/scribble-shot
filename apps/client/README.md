@@ -58,6 +58,10 @@ After a Flutter Android build, run the native lifecycle/notification tests from 
   ordinary incoming documents interrupting the current tab. Live MCP arrivals select the newest image;
   only foreground rendering sends the paired-device delivery acknowledgement. Resume replaces stale
   sockets automatically, preserves queued edits, and reports transient loss without repeated snackbars.
+- A new image received while the tablet is foregrounded plays a brief notification cue after its
+  original bytes arrive. It respects notification permission/channel sound, volume, mute, and DND.
+  Background arrivals use the notification's sound only; restored tabs, reconnects, and duplicate
+  arrivals do not replay the foreground cue. Physical audio behavior still needs device validation.
 - The service has a persistent Stop notification and uses `START_NOT_STICKY`: after process death or
   force-stop, reopen the app and enable it again. This is not FCM push and does not guarantee delivery
   during screen-off, Doze, or Tailscale disconnection. There is no reconnect notification catch-up yet.

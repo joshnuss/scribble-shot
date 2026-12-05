@@ -72,6 +72,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final _images = <String, Future<Uint8List>>{};
   final _closedTabs = <String>{};
   final _mcpDeliveries = <String>{};
+  final _receivedDocuments = <String>{};
   final _address = TextEditingController(text: 'http://');
   final _code = TextEditingController();
   final _preferences = EditorPreferences();
@@ -133,6 +134,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       return;
     }
     _client = client;
+    _receivedDocuments.addAll(client.documents.keys);
     var initialWelcome = true;
     _changes = client.changes.listen((_) {
       if (!mounted) return;
@@ -160,6 +162,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       _captureWhenConnected();
     });
     _events = client.events.listen((event) {
+      if (event['type'] == 'welcome') {
+        // Restored/reconciled sessions are not fresh arrivals.
+        _receivedDocuments.addAll(client.documents.keys);
+      }
       if (event['type'] == 'welcome' && initialWelcome) {
         initialWelcome = false;
         if (client.documents.isNotEmpty) {
@@ -170,7 +176,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         }
       } else if (event['type'] == 'doc_added') {
         final doc = event['document'] as Map<String, dynamic>;
-        if (_background && _notifications) {
+        final fresh = _receivedDocuments.add(doc['id'] as String);
+        if (fresh && _background && _notifications) {
           unawaited(
             _run(
               () => AndroidBridge.notifyDocument(
@@ -179,6 +186,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               ),
             ),
           );
+        } else if (fresh && !_desktop && !_background) {
+          unawaited(_arrivalSound(client, doc['id'] as String));
         }
         if (event['origin'] == 'mcp') {
           // MCP delivery must not open or raise the desktop editor.
@@ -212,6 +221,19 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     // Actionable failures arrive through client_error; transport retries only
     // update connection state. Do not also queue the thrown error as a snackbar.
     unawaited(client.connect().catchError((Object _) {}));
+  }
+
+  Future<void> _arrivalSound(annotation.SyncClient client, String id) async {
+    try {
+      // Metadata alone is not image receipt. Reuse the editor's verified fetch.
+      await _images.putIfAbsent(id, () => client.image(id));
+      if (mounted && !_background && client.documents.containsKey(id)) {
+        await AndroidBridge.playArrivalSound();
+      }
+    } catch (_) {
+      // Failed image receipt or unavailable system audio must not chime or
+      // interrupt editing. Normal image-load errors still appear in the canvas.
+    }
   }
 
   void _launchCapture(String? mode) {
