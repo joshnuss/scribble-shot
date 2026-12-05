@@ -43,6 +43,21 @@ The companion first obtains the HTTP 201 creation response, retaining its docume
 
 `deviceId` is optional only when exactly one device is paired; connected peers are not used to guess the intended tablet. The selector scopes delivery confirmation, not document visibility: existing broadcast synchronization still sends the document to all clients. Identity comes from the paired device's bearer token, not client-provided `hello` labels. Local-token peers cannot acknowledge tablet delivery. `waitMs` defaults to 10,000 and is capped at 30,000; zero performs an immediate check. A disconnect wakes the waiter. Receipt state is transient, duplicate acknowledgements are harmless, and a late acknowledgement can be checked again without creating another document. `opened` records that the image was opened, not that it is still on screen or that a human viewed it.
 
+### Annotation return
+
+Local-token creation requests may include `X-ScribbleShot-Return-Request-Id` (32 lowercase hex characters) and `X-ScribbleShot-Return-Token` (64 lowercase hex characters). Both are required together; duplicate request IDs are rejected. The creation summary echoes `returnRequestId`. The capability hash and optional host/conversation binding are private persisted state, never included in editor snapshots or listings.
+
+`POST /v1/docs/{id}/return`, with a paired or local token and JSON body containing `revision`, freezes the flattened PNG at that acknowledged revision. Unsynced/concurrent edits cause HTTP 409. The first successful completion persists `returned.png` and its hash before announcing `pending`, then attempts to copy those exact bytes to the desktop clipboard. The response includes `clipboardCopied` and, on failure, `clipboardError`. Retries reuse the original completion; later edits do not replace it.
+
+Host endpoints require both local Bearer authentication and `X-ScribbleShot-Return-Token`:
+
+- `POST /v1/returns/{requestId}/bind`: JSON `host` and `conversationId`; the first target is immutable, identical retries succeed.
+- `GET /v1/returns/{requestId}?waitMs=25000`: `requestId`, `docId`, `status` (`editing`, `pending`, `delivered`), optional `target`, `revision`, and `imageSha256`. Waits only while editing; default wait is zero, maximum 25 seconds.
+- `GET /v1/returns/{requestId}/image.png`: immutable completion PNG, HTTP 409 before completion. Reading does not acknowledge delivery.
+- `POST /v1/returns/{requestId}/ack`: JSON `host`, `conversationId`, and `imageSha256`; only the bound target and matching image may mark delivery. Adapters must first confirm receipt in the originating conversation, not merely enqueue an append.
+
+Snapshots optionally contain `annotationReturn` with only `requestId`, `status`, and completion `revision`. Status changes broadcast `doc_snapshot` without changing annotation history; closed documents are not reopened. Pending completions survive daemon restart and retention cleanup. No endpoint broadcasts to assistants or selects an active conversation. Plain MCP retrieval does not automatically wake an assistant; that requires a host-specific adapter.
+
 ## Identifiers
 
 - `docId`, `strokeId`, `opId`, `clientId`: random URL-safe strings, 1 to 64 characters of `[A-Za-z0-9_-]`.

@@ -365,6 +365,28 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _returnImage(String docId) async {
+    _copyTimer?.cancel();
+    setState(() {
+      _copyRequest = null;
+      _copyDocument = docId;
+      _copyPending = true;
+      _copied = false;
+      _copyError = null;
+    });
+    try {
+      final result = await _client!.returnToAssistant(docId);
+      _finishCopy(
+        error: result['clipboardCopied'] == true
+            ? null
+            : result['clipboardError'] as String? ??
+                  'Desktop copy was not confirmed',
+      );
+    } catch (error) {
+      _finishCopy(error: error.toString());
+    }
+  }
+
   Future<void> _run(FutureOr<void> Function() action) async {
     try {
       await action();
@@ -961,6 +983,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final copying = _copyDocument == doc?.id && _copyPending;
     final copied = _copyDocument == doc?.id && _copied;
     final copyError = _copyDocument == doc?.id ? _copyError : null;
+    final annotationReturn = doc?.annotationReturn;
+    final returning = annotationReturn != null;
+    final returned = annotationReturn?.status == 'delivered';
+    final returnPending = annotationReturn?.status == 'pending';
+    final returnHelp = returned
+        ? 'Revision ${annotationReturn!.revision} was delivered to the originating assistant. Later edits are not included.'
+        : returnPending
+        ? 'Revision ${annotationReturn!.revision} is saved, awaiting the originating assistant. An offline or unsupported assistant has not received it.'
+        : 'Copy to the desktop clipboard and return this revision only to the assistant that sent it';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1043,32 +1074,55 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       child: Tooltip(
                         message:
                             copyError ??
-                            'Copy the annotated image to the desktop clipboard',
+                            (returning
+                                ? returnHelp
+                                : 'Copy the annotated image to the desktop clipboard'),
                         child: FilledButton.icon(
                           key: const ValueKey('copy-to-desktop'),
                           style: FilledButton.styleFrom(
                             minimumSize: Size(_desktop ? 150 : 185, 40),
+                            disabledForegroundColor: returned || returnPending
+                                ? const Color(0xffeeeeee)
+                                : null,
                           ),
                           onPressed:
                               doc != null &&
                                   client.connected &&
                                   client.pendingCount == 0 &&
-                                  !_copyPending
-                              ? () => _copyImage(doc.id)
+                                  !_copyPending &&
+                                  (!(returned || returnPending) ||
+                                      copyError != null)
+                              ? () => returning
+                                    ? unawaited(_returnImage(doc.id))
+                                    : _copyImage(doc.id)
                               : null,
                           icon: Icon(
                             copying
                                 ? Icons.hourglass_top
-                                : copied
+                                : returned || (!returning && copied)
                                 ? Icons.check
                                 : copyError != null
                                 ? Icons.error_outline
+                                : returnPending
+                                ? Icons.schedule
+                                : returning
+                                ? Icons.reply
                                 : Icons.copy,
                             size: 18,
                           ),
                           label: Text(
                             copying
-                                ? 'Copying…'
+                                ? returning
+                                      ? 'Returning…'
+                                      : 'Copying…'
+                                : returning
+                                ? copyError != null
+                                      ? 'Retry return'
+                                      : returned
+                                      ? 'Returned'
+                                      : returnPending
+                                      ? 'Return pending'
+                                      : 'Return to assistant'
                                 : copied
                                 ? 'Copied'
                                 : copyError != null
@@ -1086,6 +1140,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     tooltip: 'Session actions',
                     onSelected: (value) {
                       switch (value) {
+                        case 'copy':
+                          _copyImage(doc!.id);
                         case 'export':
                           unawaited(_export());
                         case 'pair':
@@ -1112,6 +1168,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       }
                     },
                     itemBuilder: (_) => [
+                      if (returning)
+                        PopupMenuItem(
+                          value: 'copy',
+                          enabled:
+                              client.connected &&
+                              client.pendingCount == 0 &&
+                              !_copyPending,
+                          child: const Text('Copy image to Desktop'),
+                        ),
                       if (_desktop)
                         PopupMenuItem(
                           value: 'export',

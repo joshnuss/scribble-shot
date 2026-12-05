@@ -2,7 +2,7 @@
 
 A TypeScript **stdio** MCP server for assistants that need to take a desktop screenshot or send an existing image into ScribbleShot for tablet annotation. The Rust desktop daemon remains the only document authority, image decoder, screenshot implementation, and persistence layer. This companion does not start the daemon, maintain another store, contact the tablet directly, fetch image URLs, or provide an HTTP/cloud relay.
 
-Neither tool launches or focuses a desktop editor. Sending an existing image works with a headless daemon; capture requires its graphical session and may show an interactive region/window picker. A connected Android tablet selects the newest live MCP arrival without clearing other edits. Ordinary non-MCP arrivals retain their existing selection behavior.
+Neither creation tool launches or focuses a desktop editor. Sending an existing image works with a headless daemon; capture requires its graphical session and may show an interactive region/window picker. A connected Android tablet selects the newest live MCP arrival without clearing other edits. Ordinary non-MCP arrivals retain their existing selection behavior. The separate `scribbleshot_get_return` tool reads human-returned annotations without creating a session or waiting for the human.
 
 ## Build and connect
 
@@ -88,10 +88,11 @@ Both tools are non-idempotent and create a new session on every successful call.
 
 ```text
 {
-  document: { id, title, width, height, imageSha256, createdAt, updatedAt, revision },
+  document: { id, title, width, height, imageSha256, createdAt, updatedAt, revision, returnRequestId? },
   tabletDelivery: "opened" | "offline" | "timeout" | "unknown",
   tabletDeviceId?: "paired device ID",
-  deliveryReason?: "no_paired_device" | "multiple_paired_devices" | "unknown_device"
+  deliveryReason?: "no_paired_device" | "multiple_paired_devices" | "unknown_device",
+  annotationReturn?: { requestId, claimToken }
 }
 ```
 
@@ -100,6 +101,34 @@ Both tools are non-idempotent and create a new session on every successful call.
 `offline` means the intended device is disconnected (or none is paired), with no recorded receipt. `timeout` means it was connected but did not acknowledge before the deadline. `unknown` covers ambiguous/unknown targets, unavailable receipt state after daemon restart, old daemons without this endpoint, and failed/malformed/cancelled delivery reads. Every outcome after a confirmed creation retains `document.id` and is **not** a creation error: the image remains saved. Do not repeat a create tool to check delivery. The local-authenticated delivery endpoint can be read again for that ID, including after a late acknowledgement. Receipt state is transient and does not change document history.
 
 Creation failures return MCP `isError: true` with a safe explanation. Input schema violations also return SDK tool errors. No session creation is automatically retried. If the initial creation response itself is lost or malformed, the companion may not know the committed document ID; inspect the daemon's sessions with `scribbleshot list` before deciding whether to repeat the request. Later delivery failures do not discard the already-confirmed creation response.
+
+### Return to the originating assistant
+
+Every send/capture creation request includes a fresh random 16-byte lowercase hexadecimal `X-ScribbleShot-Return-Request-Id` and a fresh random 32-byte lowercase hexadecimal `X-ScribbleShot-Return-Token`. These are sent only with the desktop local-token authentication. The companion exposes `annotationReturn: {requestId, claimToken}` only after confirmed creation and only when the daemon summary echoes the matching `returnRequestId`. The original `document` and bounded tablet-open acknowledgement are unchanged, including when later delivery reads fail. Older daemons that ignore the optional headers continue to work without `annotationReturn`. A missing, mismatched, or malformed optional return ID does not invalidate a confirmed document or trigger another creation.
+
+The claim token is a secret capability, not a document identifier. It is intentionally present in the originating MCP result so a trusted host plugin can capture it; it is not a daemon local-token. Do not publish it, log it, or put it in document listings. The companion has no persistent capability store. If the creation response is lost, creation is still uncertain and the capability is not exposed: inspect the existing sessions instead of automatically creating another one.
+
+Amp's host plugin can capture the originating tool result together with its real `ctx.thread.id`, bind that exact conversation, append the returned image there, and acknowledge only after the host accepts the append. This generic MCP companion does **not** implement that plugin, broadcast return notifications, bind a guessed conversation, or acknowledge delivery. Plain MCP hosts are not automatically awakened by a human Return.
+
+### `scribbleshot_get_return`
+
+Supply both `requestId` (32 lowercase hexadecimal characters) and `claimToken` (64 lowercase hexadecimal characters) from the same originating `annotationReturn`. A document ID or local-token alone is insufficient. The read is idempotent and calls `GET /v1/returns/{requestId}?waitMs=0` with local Bearer authentication and the return capability header. It returns matching JSON text and structured status:
+
+```text
+{
+  requestId, docId,
+  status: "editing" | "pending" | "delivered",
+  target?: { host, conversationId },
+  revision?: number,
+  imageSha256?: string
+}
+```
+
+`editing` returns immediately without an image. After the human presses Return, `pending` and `delivered` also include a standard MCP `image` block containing the immutable flattened PNG from `/v1/returns/{requestId}/image.png`. Reading it does not change `pending` to `delivered`: only the host plugin's exact-conversation append and acknowledgement do that. This fallback never calls `/bind` or `/ack`, never fetches supplied URLs, and never re-creates a document. Repeating the fallback is safe; it is not a background subscription or a long-held human-wait tool call.
+
+Status responses are bounded to 64 KiB and image responses to **50 MiB of PNG payload**, inclusive, before base64 encoding. The companion checks the PNG MIME type, signature/chunk framing, and SHA-256 against the status response; full decoding remains the daemon's responsibility. A larger response, malformed PNG, or hash mismatch returns a safe error. Once status identifies a document, image-read errors retain that document ID. Each HTTP read has a 12-second network deadline, uses IPv4 loopback, and refuses redirects. Return capabilities and raw error bodies are not included in read results or diagnostics.
+
+**Host transport limit:** 50 MiB expands to about 66.7 MiB of base64 plus JSON. Hosts must permit that response size; for the official TypeScript stdio client, configure `StdioClientTransport` with `maxBufferSize: 72 * 1024 * 1024` (its default is 10 MiB). The companion cannot change the receiving host's limit. This does not increase the existing 6 MiB base64 upload limit.
 
 ## Checks
 
@@ -114,6 +143,8 @@ npm --prefix apps/mcp test
 `npm test` first compiles strict TypeScript, then runs Node's test runner with the official MCP client over actual child-process stdio. It starts disposable **actual Rust daemons**, bound only to loopback with isolated homes and synthetic test credentials; it never uses the user's daemon data. Set `SCRIBBLESHOT_TEST_DAEMON` to an absolute executable path to test another build. Fixtures live temporarily in the workspace's `.amp/in/orb-backup/` and are removed after each test.
 
 Tests cover tool discovery; local and base64 imports; persisted daemon documents and image retrieval; base64 size boundaries; malformed arguments, images, configuration and tokens; XDG/HOME discovery and port override; headless capture errors and exact capture query routing; proxy bypass; unreachable daemon; redirect refusal; safe error output; and no retry after a proxy loses the response **after the real daemon has created a document**. Paired WebSocket clients cover matching acknowledgements, a forged desktop hello, wrong-document acknowledgements, bounded timeout, disconnect, late receipt, multiple devices and explicit targeting. A fake screenshot executable exercises successful capture through the real daemon with no desktop editor. Delivery HTTP faults verify that IDs survive and credentials do not escape. Fault-injection HTTP proxies and screenshot executables are test-only. Stdout protocol parsing and credential checks run across tool results and process diagnostics.
+
+Return tests cover fresh capabilities for file/base64/capture, old or mismatched daemon extensions, retained IDs/capabilities after delivery failure, safe errors, immediate editing reads, pending/delivered image blocks, exact PNG size boundary through real MCP stdio, malformed/oversized responses, PNG/hash validation, and the absence of bind/ack calls by the companion. Actual-daemon tests cover capability authorization, editing reads, a simulated tablet committing a stroke and pressing Return, the immutable image surviving later edits, and repeated reads staying pending until a test host stand-in explicitly binds and acknowledges. Those tests report an explicit skip when the selected binary has not yet implemented return creation headers/routes. HTTP fault fixtures also cover ready-image reads independently of daemon rollout. Real host-plugin automatic delivery and exact-thread message append are not exercised by this package.
 
 These tests validate daemon integration and capture command/error routing, **not successful graphical capture**, physical tablet delivery, Android background notifications, stylus behavior, or assistant UI configuration. Those require the user's desktop session, tablet, and MCP host. No model-behavior evaluation of the tool descriptions is claimed.
 

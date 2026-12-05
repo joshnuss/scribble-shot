@@ -30,6 +30,8 @@ pub struct Document {
     pub summary: DocSummary,
     pub closed: bool,
     pub closed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation_return: Option<crate::returns::ReturnRequest>,
     /// Every stroke that can still become visible through undo or redo.
     pub strokes: BTreeMap<String, StoredStroke>,
     pub history: Vec<HistoryEntry>,
@@ -67,6 +69,7 @@ impl Document {
             summary,
             closed: false,
             closed_at: None,
+            annotation_return: None,
             strokes: BTreeMap::new(),
             history: Vec::new(),
             undo_len: 0,
@@ -95,6 +98,7 @@ impl Document {
             strokes: self.visible_strokes(),
             can_undo: self.can_undo(),
             can_redo: self.can_redo(),
+            annotation_return: self.annotation_return.as_ref().map(|r| r.status()),
         }
     }
 

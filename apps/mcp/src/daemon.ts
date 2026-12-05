@@ -1,4 +1,5 @@
 import { constants } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
 import { open, readFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { basename, join } from 'node:path';
@@ -6,6 +7,16 @@ import { z } from 'zod';
 
 export const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 export const MAX_BASE64_BYTES = 6 * 1024 * 1024;
+export const returnRequestIdSchema = z.string().regex(/^[a-f0-9]{32}$/);
+export const claimTokenSchema = z.string().regex(/^[a-f0-9]{64}$/);
+export const returnStatusSchema = z.object({
+  requestId: returnRequestIdSchema,
+  docId: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  status: z.enum(['editing', 'pending', 'delivered']),
+  target: z.object({ host: z.string(), conversationId: z.string() }).optional(),
+  revision: z.number().int().nonnegative().optional(),
+  imageSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+});
 export const documentSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
   title: z.string(),
@@ -15,6 +26,8 @@ export const documentSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   revision: z.number().int().nonnegative(),
+  // An unsupported/malformed optional extension must not lose a created ID.
+  returnRequestId: returnRequestIdSchema.optional().catch(undefined),
 });
 export const deliverySchema = z.object({
   status: z.enum(['opened', 'offline', 'timeout', 'unknown']),
@@ -26,6 +39,7 @@ export const sessionSchema = z.object({
   tabletDelivery: deliverySchema.shape.status,
   tabletDeviceId: deliverySchema.shape.deviceId,
   deliveryReason: deliverySchema.shape.reason,
+  annotationReturn: z.object({ requestId: returnRequestIdSchema, claimToken: claimTokenSchema }).optional(),
 });
 
 // Only these deliberately authored messages cross the MCP boundary. Never expose
@@ -106,16 +120,24 @@ export function base64Image(value: string) {
 
 const uncertain = 'Session creation could not be confirmed. A session may already exist; inspect ScribbleShot before retrying to avoid duplicates.';
 
-async function daemonRequest(path: string, method: 'POST' | 'GET', bytes: Buffer | undefined, signal: AbortSignal, timeoutMs = 120_000) {
+async function daemonRequest(path: string, method: 'POST' | 'GET', bytes: Buffer | undefined, signal: AbortSignal, options: {
+  timeoutMs?: number;
+  headers?: Record<string, string>;
+  maxBytes?: number;
+  failure?: string;
+  tooLarge?: string;
+} = {}) {
   const { port, token } = await connection();
-  const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+  const failure = options.failure ?? `Cannot complete the request to the local daemon. ${uncertain}`;
+  const response = await new Promise<{ status: number; body: Buffer; contentType?: string }>((resolve, reject) => {
     // node:http goes directly to loopback, ignoring proxy environment variables.
     // One request only: no retry agent and no redirect handling.
     const req = request({
       hostname: '127.0.0.1', port, method, path,
       agent: false,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? 120_000)]),
       headers: {
+        ...options.headers,
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/octet-stream',
         'Content-Length': bytes?.length ?? 0,
@@ -125,20 +147,28 @@ async function daemonRequest(path: string, method: 'POST' | 'GET', bytes: Buffer
       let size = 0;
       res.on('data', (chunk: Buffer) => {
         size += chunk.length;
-        if (size > 64 * 1024) res.destroy(new Error('Response limit'));
+        if (size > (options.maxBytes ?? 64 * 1024)) {
+          reject(new SafeError(options.tooLarge ?? failure));
+          res.destroy();
+        }
         else chunks.push(chunk);
       });
-      res.on('error', () => reject(new SafeError(uncertain)));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', () => reject(new SafeError(failure)));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks), contentType: res.headers['content-type'] }));
     });
-    req.on('error', () => reject(new SafeError(`Cannot complete the request to the local daemon. ${uncertain}`)));
+    req.on('error', () => reject(new SafeError(failure)));
     req.end(bytes);
   });
   return response;
 }
 
 export async function createSession(path: string, query: URLSearchParams, bytes: Buffer | undefined, signal: AbortSignal, tabletDeviceId?: string): Promise<z.infer<typeof sessionSchema>> {
-  const response = await daemonRequest(`${path}?${query}`, 'POST', bytes, signal);
+  const requestId = randomBytes(16).toString('hex');
+  const claimToken = randomBytes(32).toString('hex');
+  const response = await daemonRequest(`${path}?${query}`, 'POST', bytes, signal, { headers: {
+    'X-ScribbleShot-Return-Request-Id': requestId,
+    'X-ScribbleShot-Return-Token': claimToken,
+  } });
   if (response.status === 401 || response.status === 403) {
     throw new SafeError('The daemon rejected local authentication. Check that the companion and daemon use the same local-token and configuration home.');
   }
@@ -155,20 +185,91 @@ export async function createSession(path: string, query: URLSearchParams, bytes:
   if (response.status !== 201) throw new SafeError(uncertain);
   let document: z.infer<typeof documentSchema>;
   try {
-    document = documentSchema.parse(JSON.parse(response.body));
+    document = documentSchema.parse(JSON.parse(response.body.toString('utf8')));
   } catch {
     throw new SafeError(uncertain);
   }
   // Creation is complete. Delivery failures must retain its ID and never become
   // a creation error that could encourage an assistant to create a duplicate.
+  const annotationReturn = document.returnRequestId === requestId ? { requestId, claimToken } : undefined;
   try {
     const deliveryQuery = new URLSearchParams({ waitMs: '10000' });
     if (tabletDeviceId !== undefined) deliveryQuery.set('deviceId', tabletDeviceId);
-    const response = await daemonRequest(`/v1/docs/${document.id}/delivery?${deliveryQuery}`, 'GET', undefined, signal, 12_000);
+    const response = await daemonRequest(`/v1/docs/${document.id}/delivery?${deliveryQuery}`, 'GET', undefined, signal, { timeoutMs: 12_000 });
     if (response.status !== 200) throw new Error();
-    const delivery = deliverySchema.parse(JSON.parse(response.body));
-    return { document, tabletDelivery: delivery.status, tabletDeviceId: delivery.deviceId, deliveryReason: delivery.reason };
+    const delivery = deliverySchema.parse(JSON.parse(response.body.toString('utf8')));
+    return { document, annotationReturn, tabletDelivery: delivery.status, tabletDeviceId: delivery.deviceId, deliveryReason: delivery.reason };
   } catch {
-    return { document, tabletDelivery: 'unknown' };
+    return { document, annotationReturn, tabletDelivery: 'unknown' };
   }
+}
+
+export async function getReturn(requestId: string, claimToken: string, signal: AbortSignal) {
+  // Validate here as well as at the MCP boundary: neither argument is a URL.
+  if (!returnRequestIdSchema.safeParse(requestId).success || !claimTokenSchema.safeParse(claimToken).success) {
+    throw new SafeError('Use the requestId and claimToken from the originating send or capture result.');
+  }
+  const options = {
+    timeoutMs: 12_000,
+    headers: { 'X-ScribbleShot-Return-Token': claimToken },
+    failure: 'Cannot read the annotation return from the local daemon. Retry this read, not session creation.',
+  };
+  const path = `/v1/returns/${requestId}`;
+  const response = await daemonRequest(`${path}?waitMs=0`, 'GET', undefined, signal, options);
+  checkReturnResponse(response.status);
+  let status: z.infer<typeof returnStatusSchema>;
+  try {
+    status = returnStatusSchema.parse(JSON.parse(response.body.toString('utf8')));
+    if (status.requestId !== requestId) throw new Error();
+  } catch {
+    throw new SafeError('The daemon returned invalid annotation return status. Retry this read, not session creation.');
+  }
+  if (status.status === 'editing') return { status };
+  try {
+    if (status.revision === undefined || status.imageSha256 === undefined) {
+      throw new SafeError('The ready annotation return is missing its revision or image hash.');
+    }
+    const image = await daemonRequest(`${path}/image.png`, 'GET', undefined, signal, {
+      ...options,
+      maxBytes: MAX_IMAGE_BYTES,
+      tooLarge: 'The returned annotation image exceeds the 50 MiB limit.',
+    });
+    checkReturnResponse(image.status);
+    if (image.contentType?.split(';')[0].trim().toLowerCase() !== 'image/png' || !isPng(image.body)) {
+      throw new SafeError('The daemon did not return a valid PNG annotation image.');
+    }
+    if (createHash('sha256').update(image.body).digest('hex') !== status.imageSha256) {
+      throw new SafeError('The annotation image does not match the immutable return hash.');
+    }
+    return { status, image: image.body };
+  } catch (error) {
+    const message = `Annotation return for document ${status.docId}: ${error instanceof SafeError ? error.message : 'Cannot read the returned image. Retry this read, not session creation.'}`;
+    throw new SafeError(message.replaceAll(claimToken, '[redacted]'));
+  }
+}
+
+function checkReturnResponse(status: number) {
+  if (status === 200) return;
+  if (status === 401 || status === 403) throw new SafeError('The daemon rejected return authentication. Use the originating claimToken and the correct desktop local-token.');
+  if (status === 404) throw new SafeError('The annotation return was not found or this daemon does not support returns. Use the originating requestId and claimToken.');
+  if (status === 413) throw new SafeError('The returned annotation image exceeds the 50 MiB limit.');
+  if (status >= 300 && status < 400) throw new SafeError('The local daemon returned a redirect, which was not followed.');
+  throw new SafeError('The daemon could not read the annotation return. Retry this read, not session creation.');
+}
+
+// Check PNG framing as well as the immutable snapshot's SHA-256. Image decoding
+// remains the daemon's responsibility; do not decompress untrusted image data.
+function isPng(bytes: Buffer) {
+  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return false;
+  let hasData = false;
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const kind = bytes.toString('ascii', offset + 4, offset + 8);
+    if (offset + length + 12 > bytes.length) return false;
+    if (offset === 8 && (kind !== 'IHDR' || length !== 13 || bytes.readUInt32BE(offset + 8) === 0 || bytes.readUInt32BE(offset + 12) === 0)) return false;
+    if (kind === 'IDAT') hasData = true;
+    offset += length + 12;
+    if (kind === 'IEND') return hasData && length === 0 && offset === bytes.length;
+  }
+  return false;
 }

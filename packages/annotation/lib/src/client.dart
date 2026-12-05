@@ -402,6 +402,20 @@ final class SyncClient {
     return id;
   }
 
+  Future<Map<String, dynamic>> returnToAssistant(String docId) async {
+    if (!connected || pendingCount != 0) {
+      throw StateError('Sync edits before returning the image');
+    }
+    final doc = _documents[docId]!;
+    final bytes = await request(
+      'POST',
+      '/v1/docs/$docId/return',
+      body: utf8.encode(jsonEncode({'revision': doc.revision})),
+      contentType: ContentType.json,
+    );
+    return jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+  }
+
   void preview(String docId, Stroke batch) {
     if (connected)
       _send({
@@ -623,6 +637,7 @@ final class SyncClient {
     String path, {
     Map<String, String>? query,
     List<int>? body,
+    ContentType? contentType,
   }) async {
     if (_disposed) throw StateError('Client disposed');
     final request = await _http.openUrl(
@@ -632,7 +647,7 @@ final class SyncClient {
     request.followRedirects = false;
     request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
     if (body != null) {
-      request.headers.contentType = ContentType.binary;
+      request.headers.contentType = contentType ?? ContentType.binary;
       request.add(body);
     }
     final response = await request.close().timeout(

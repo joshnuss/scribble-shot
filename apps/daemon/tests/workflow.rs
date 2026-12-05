@@ -104,6 +104,157 @@ fn original_png() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn assistant_returns_are_private_immutable_and_durable_until_exact_target_acknowledges() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(home.path()).await;
+    let http = Client::new();
+    let (mut tablet, _) = server.connect("tablet").await;
+    let request_id = "a".repeat(32);
+    let claim = "b".repeat(64);
+    let base = format!("{}/v1/returns/{request_id}", server.base);
+    let owned = |method, url: String| {
+        http.request(method, url).bearer_auth(&server.token).header("X-ScribbleShot-Return-Token", &claim)
+    };
+    let create = || {
+        http.post(format!("{}/v1/docs?origin=mcp", server.base))
+            .bearer_auth(&server.token)
+            .header("X-ScribbleShot-Return-Request-Id", &request_id)
+            .header("X-ScribbleShot-Return-Token", &claim)
+            .body(original_png())
+    };
+    let summary: Value = create().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(summary["returnRequestId"], request_id);
+    let id = summary["id"].as_str().unwrap();
+    let added = event(&mut tablet, "doc_added").await;
+    assert_eq!(added["document"]["annotationReturn"], json!({"requestId":request_id,"status":"editing"}));
+    assert!(!added.to_string().contains(&claim));
+    assert!(!added.to_string().contains("tokenHash"));
+    assert_eq!(create().send().await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(http.get(&base).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(http.get(&base).bearer_auth(&server.token).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        owned(reqwest::Method::GET, format!("{}/v1/returns/{}", server.base, "c".repeat(32)))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let target = json!({"host":"amp","conversationId":"original-thread"});
+    for _ in 0..2 {
+        assert_eq!(
+            owned(reqwest::Method::POST, format!("{base}/bind")).json(&target).send().await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        owned(reqwest::Method::POST, format!("{base}/bind"))
+            .json(&json!({"host":"amp","conversationId":"other-thread"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        owned(reqwest::Method::GET, format!("{base}/image.png")).send().await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    send(
+        &mut tablet,
+        json!({"type":"add_stroke","docId":id,"opId":"annotate",
+        "stroke":{"id":"red","tool":"pen","color":"#FF0000FF","width":6,"points":[[11,9,1],[39,22,1]]}}),
+    )
+    .await;
+    event(&mut tablet, "applied").await;
+    let complete = || http.post(format!("{}/v1/docs/{id}/return", server.base)).bearer_auth(&server.token);
+    assert_eq!(complete().json(&json!({"revision":0})).send().await.unwrap().status(), StatusCode::CONFLICT);
+    let expected = http
+        .get(format!("{}/v1/docs/{id}/export.png", server.base))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let result: Value =
+        complete().json(&json!({"revision":1})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(result["status"], "pending");
+    assert_eq!(result["revision"], 1);
+    assert!(result["clipboardCopied"].is_boolean());
+    let snapshot = event(&mut tablet, "doc_snapshot").await;
+    assert_eq!(snapshot["document"]["annotationReturn"]["status"], "pending");
+    assert!(!snapshot.to_string().contains("original-thread"));
+    let bytes = owned(reqwest::Method::GET, format!("{base}/image.png")).send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(bytes, expected);
+    let rendered = image::load_from_memory(&bytes).unwrap().into_rgba8();
+    assert_eq!(rendered.get_pixel(11, 9).0, [255, 0, 0, 255]);
+    assert_eq!(rendered.get_pixel(60, 2).0, [255, 255, 255, 255]);
+    // Further editing and repeated taps cannot replace the human's completion snapshot.
+    send(&mut tablet, json!({"type":"undo","docId":id,"opId":"later-edit"})).await;
+    event(&mut tablet, "applied").await;
+    let retry: Value = complete().json(&json!({"revision":2})).send().await.unwrap().json().await.unwrap();
+    assert_eq!(retry["revision"], 1);
+    assert_eq!(
+        owned(reqwest::Method::GET, format!("{base}/image.png")).send().await.unwrap().bytes().await.unwrap(),
+        bytes
+    );
+    let pending: Value = owned(reqwest::Method::GET, base.clone()).send().await.unwrap().json().await.unwrap();
+    assert_eq!(pending["status"], "pending", "reading is not delivery acknowledgement");
+    let hash = pending["imageSha256"].as_str().unwrap();
+    assert_eq!(hash, scribbleshot::config::sha256_hex(&bytes));
+    for (thread, image_hash) in [("other-thread", hash), ("original-thread", "wrong-hash")] {
+        assert_eq!(
+            owned(reqwest::Method::POST, format!("{base}/ack"))
+                .json(&json!({"host":"amp","conversationId":thread,"imageSha256":image_hash}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+    }
+    drop(tablet);
+    drop(server);
+    let restarted = Server::start(home.path()).await;
+    let (mut tablet, welcome) = restarted.connect("tablet").await;
+    assert_eq!(welcome["documents"][0]["annotationReturn"]["status"], "pending");
+    let route = format!("{}/v1/returns/{request_id}", restarted.base);
+    let owned = |method, url: String| {
+        http.request(method, url).bearer_auth(&restarted.token).header("X-ScribbleShot-Return-Token", &claim)
+    };
+    let restored: Value = owned(reqwest::Method::GET, route.clone()).send().await.unwrap().json().await.unwrap();
+    assert_eq!(restored, pending);
+    send(&mut tablet, json!({"type":"close_doc","docId":id,"opId":"close-pending"})).await;
+    event(&mut tablet, "ack").await;
+    event(&mut tablet, "doc_closed").await;
+    for _ in 0..2 {
+        let ack: Value = owned(reqwest::Method::POST, format!("{route}/ack"))
+            .json(&json!({"host":"amp","conversationId":"original-thread","imageSha256":hash}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ack["status"], "delivered");
+    }
+    assert!(timeout(Duration::from_millis(100), tablet.next()).await.is_err(), "ack must not reopen a deleted image");
+    drop(tablet);
+    drop(restarted);
+    let restarted = Server::start(home.path()).await;
+    let (_, welcome) = restarted.connect("tablet").await;
+    assert!(welcome["documents"].as_array().unwrap().is_empty());
+    let status: Value = http.get(format!("{}/v1/returns/{request_id}", restarted.base))
+        .bearer_auth(&restarted.token).header("X-ScribbleShot-Return-Token", &claim)
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(status["status"], "delivered");
+}
+
+#[tokio::test]
 async fn mcp_arrival_origin_is_live_only_and_preserves_existing_edits() {
     let home = TempDir::new().unwrap();
     let server = Server::start(home.path()).await;

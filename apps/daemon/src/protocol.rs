@@ -45,6 +45,8 @@ pub struct DocSnapshot {
     pub strokes: Vec<Stroke>,
     pub can_undo: bool,
     pub can_redo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation_return: Option<crate::returns::ReturnStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -74,11 +74,23 @@ impl Store {
     }
 
     /// Stores an already normalized PNG as a new open document.
-    pub fn create(&mut self, title: &str, png: &[u8], width: u32, height: u32) -> std::io::Result<&Document> {
+    pub fn create(
+        &mut self,
+        title: &str,
+        png: &[u8],
+        width: u32,
+        height: u32,
+        annotation_return: Option<crate::returns::ReturnRequest>,
+    ) -> std::io::Result<&Document> {
+        if annotation_return.as_ref().is_some_and(|r| {
+            self.docs.values().any(|d| d.annotation_return.as_ref().is_some_and(|old| old.request_id == r.request_id))
+        }) {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "return request already exists"));
+        }
         let id = random_hex(8);
         write_private(&self.image_path(&id), png)?;
         let now = now_rfc3339();
-        let doc = Document::new(DocSummary {
+        let mut doc = Document::new(DocSummary {
             id: id.clone(),
             title: title.chars().take(200).collect(),
             width,
@@ -88,8 +100,12 @@ impl Store {
             updated_at: now,
             revision: 0,
         });
+        doc.annotation_return = annotation_return;
         // Written now, not by the batched flush, so a crash right after a capture cannot lose the session.
-        write_private(&self.paths.docs_dir().join(&id).join("doc.json"), serde_json::to_string(&doc).unwrap().as_bytes())?;
+        write_private(
+            &self.paths.docs_dir().join(&id).join("doc.json"),
+            serde_json::to_string(&doc).unwrap().as_bytes(),
+        )?;
         self.docs.insert(id.clone(), doc);
         Ok(&self.docs[&id])
     }
@@ -123,10 +139,11 @@ impl Store {
             .values()
             .filter(|d| {
                 d.closed
-                    && d.closed_at
-                        .as_deref()
-                        .and_then(|t| humantime::parse_rfc3339(t).ok())
-                        .is_none_or(|t| t < cutoff)
+                    && !d
+                        .annotation_return
+                        .as_ref()
+                        .is_some_and(|r| r.completion.as_ref().is_some_and(|c| !c.delivered))
+                    && d.closed_at.as_deref().and_then(|t| humantime::parse_rfc3339(t).ok()).is_none_or(|t| t < cutoff)
             })
             .map(|d| d.summary.id.clone())
             .collect();

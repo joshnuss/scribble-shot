@@ -769,6 +769,143 @@ done
         reason: 'A background notification must not chime again on resume',
       );
 
+      final returnId = 'd' * 32, claimToken = 'e' * 64;
+      Future<Uint8List> returnRequest(
+        String method,
+        String path, {
+        Object? json,
+        List<int>? image,
+      }) async {
+        final http = HttpClient();
+        try {
+          final request = await http.openUrl(
+            method,
+            settings.endpoint.resolve(path),
+          );
+          request.headers.set(
+            HttpHeaders.authorizationHeader,
+            'Bearer ${settings.token}',
+          );
+          request.headers.set('X-ScribbleShot-Return-Token', claimToken);
+          if (image != null) {
+            request.headers.set('X-ScribbleShot-Return-Request-Id', returnId);
+            request.add(image);
+          } else if (json != null) {
+            request.headers.contentType = ContentType.json;
+            request.write(jsonEncode(json));
+          }
+          final response = await request.close();
+          expect(response.statusCode, inInclusiveRange(200, 299));
+          return Uint8List.fromList(
+            await response.fold<List<int>>(
+              [],
+              (bytes, chunk) => bytes..addAll(chunk),
+            ),
+          );
+        } finally {
+          http.close(force: true);
+        }
+      }
+
+      final returnDoc = (await tester.runAsync(() async {
+        final result = jsonDecode(
+          utf8.decode(
+            await returnRequest(
+              'POST',
+              '/v1/docs?origin=mcp&title=Assistant%20review',
+              image: await desktop!.image(second),
+            ),
+          ),
+        ) as Map<String, dynamic>;
+        return result['id'] as String;
+      }))!;
+      await until(() => find.text('Return to assistant').evaluate().isNotEmpty);
+      await until(() => find.byType(AnnotationCanvas).evaluate().isNotEmpty);
+      await tester.tap(find.byTooltip('Pen'));
+      await tester.pumpAndSettle();
+      final returnCanvas = tester.getRect(find.byType(AnnotationCanvas));
+      final stroke = await tester.startGesture(
+        returnCanvas.center - const Offset(60, 30),
+      );
+      await stroke.moveTo(returnCanvas.center + const Offset(90, 25));
+      await stroke.up();
+      await until(() => desktop!.visibleStrokes(returnDoc).isNotEmpty);
+      await until(
+        () =>
+            tester
+                .widget<FilledButton>(
+                  find.byKey(const ValueKey('copy-to-desktop')),
+                )
+                .onPressed !=
+            null,
+      );
+      await tester.pumpAndSettle();
+      await capture('tablet-return-editing');
+      await tester.tap(find.text('Return to assistant'));
+      await until(() => find.text('Return pending').evaluate().isNotEmpty);
+      expect(
+        find.text('Returned'),
+        findsNothing,
+        reason: 'Saving/copying is not assistant receipt',
+      );
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const ValueKey('copy-to-desktop')))
+            .onPressed,
+        isNull,
+      );
+      await tester.pumpAndSettle();
+      await capture('tablet-return-pending');
+      await tester.runAsync(() async {
+        final returned = await returnRequest(
+          'GET',
+          '/v1/returns/$returnId/image.png',
+        );
+        expect(
+          returned,
+          await File('${temporary!.path}/clipboard.png').readAsBytes(),
+        );
+        expect(
+          returned,
+          await desktop!.request('GET', '/v1/docs/$returnDoc/export.png'),
+        );
+        await returnRequest(
+          'POST',
+          '/v1/returns/$returnId/bind',
+          json: {'host': 'amp', 'conversationId': 'origin-thread'},
+        );
+        final status = jsonDecode(
+          utf8.decode(await returnRequest('GET', '/v1/returns/$returnId')),
+        ) as Map<String, dynamic>;
+        await returnRequest(
+          'POST',
+          '/v1/returns/$returnId/ack',
+          json: {
+            'host': 'amp',
+            'conversationId': 'origin-thread',
+            'imageSha256': status['imageSha256'],
+          },
+        );
+      });
+      await until(() => find.text('Returned').evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      await capture('tablet-return-delivered');
+      await tester.tap(find.byTooltip('Undo'));
+      await until(() => desktop!.visibleStrokes(returnDoc).isEmpty);
+      expect(
+        find.text('Returned'),
+        findsOneWidget,
+        reason: 'Edits preserve the completed return receipt',
+      );
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const ValueKey('copy-to-desktop')))
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text('Another screenshot'));
+      await until(() => find.text('Copy to Desktop').evaluate().isNotEmpty);
+
       const windowChannel = MethodChannel('com.scribbleshot/window');
       final windowCalls = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(

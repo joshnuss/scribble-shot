@@ -82,11 +82,36 @@ final class Stroke {
   };
 }
 
+final class AnnotationReturn {
+  final String requestId, status;
+  final int? revision;
+
+  const AnnotationReturn({
+    required this.requestId,
+    required this.status,
+    this.revision,
+  });
+
+  factory AnnotationReturn.fromJson(Map<String, dynamic> json) =>
+      AnnotationReturn(
+        requestId: json['requestId'] as String,
+        status: json['status'] as String,
+        revision: json['revision'] as int?,
+      );
+
+  Map<String, dynamic> toJson() => {
+    'requestId': requestId,
+    'status': status,
+    if (revision != null) 'revision': revision,
+  };
+}
+
 final class Document {
   final String id, title, imageSha256, createdAt, updatedAt;
   final int width, height, revision;
   final List<Stroke> strokes;
   final bool canUndo, canRedo;
+  final AnnotationReturn? annotationReturn;
 
   Document({
     required this.id,
@@ -100,6 +125,7 @@ final class Document {
     required Iterable<Stroke> strokes,
     required this.canUndo,
     required this.canRedo,
+    this.annotationReturn,
   }) : strokes = List.unmodifiable(
          strokes.toList()..sort((a, b) => a.seq!.compareTo(b.seq!)),
        ) {
@@ -127,6 +153,11 @@ final class Document {
     ),
     canUndo: json['canUndo'] as bool,
     canRedo: json['canRedo'] as bool,
+    annotationReturn: json['annotationReturn'] == null
+        ? null
+        : AnnotationReturn.fromJson(
+            json['annotationReturn'] as Map<String, dynamic>,
+          ),
   );
 
   Document apply(Map<String, dynamic> delta) {
@@ -150,6 +181,7 @@ final class Document {
       strokes: next.values,
       canUndo: delta['canUndo'] as bool,
       canRedo: delta['canRedo'] as bool,
+      annotationReturn: annotationReturn,
     );
   }
 
@@ -165,5 +197,7 @@ final class Document {
     'strokes': strokes.map((s) => s.toJson()).toList(),
     'canUndo': canUndo,
     'canRedo': canRedo,
+    if (annotationReturn != null)
+      'annotationReturn': annotationReturn!.toJson(),
   };
 }

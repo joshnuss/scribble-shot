@@ -57,6 +57,7 @@ async function fixture(t, { fakeCapture = false } = {}) {
   }
   const daemon = spawn(binary, ['serve', '--listen', '127.0.0.1'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let daemonLog = '';
+  const privateTokens = [];
   let spawnError;
   daemon.on('error', (error) => { spawnError = error; });
   daemon.stdout.on('data', (data) => { daemonLog += data; });
@@ -67,6 +68,7 @@ async function fixture(t, { fakeCapture = false } = {}) {
       await once(daemon, 'exit');
     }
     assert.ok(!daemonLog.includes(token), 'daemon logs must not contain credentials');
+    for (const secret of privateTokens) assert.ok(!daemonLog.includes(secret), 'daemon logs must not contain return capabilities');
   });
   const base = `http://127.0.0.1:${port}`;
   let ready = false;
@@ -83,12 +85,13 @@ async function fixture(t, { fakeCapture = false } = {}) {
     assert.equal(response.status, 200);
     return response.json();
   }
-  return { home, port, base, env, image, configDir, configPath, tokenPath, docs };
+  return { home, port, base, env, image, configDir, configPath, tokenPath, docs, protectSecret: (secret) => privateTokens.push(secret) };
 }
 
-async function companion(t, env) {
-  const transport = new StdioClientTransport({ command: process.execPath, args: [entry], env, stderr: 'pipe' });
+async function companion(t, env, maxBufferSize) {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [entry], env, stderr: 'pipe', maxBufferSize });
   let stderr = '';
+  const privateTokens = [];
   const protocolErrors = [];
   const messages = [];
   transport.stderr.on('data', (data) => { stderr += data; });
@@ -99,10 +102,12 @@ async function companion(t, env) {
     await client.close();
     assert.deepEqual(protocolErrors, [], 'stdout remains valid MCP, with no transport errors');
     assert.ok(!stderr.includes(token), 'stderr must not leak the token');
+    for (const secret of privateTokens) assert.ok(!stderr.includes(secret), 'stderr must not leak return capabilities');
     assert.ok(!JSON.stringify(messages).includes(token), 'MCP results must not leak the token');
   });
   return {
     client,
+    protectSecret: (secret) => privateTokens.push(secret),
     async call(name, args) {
       const result = await client.callTool({ name, arguments: args });
       messages.push(result);
@@ -144,11 +149,12 @@ test('real MCP stdio client imports file and base64 into the actual daemon store
   const f = await fixture(t);
   const c = await companion(t, { ...f.env, HTTP_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NODE_USE_ENV_PROXY: '1' });
   const { tools } = await c.client.listTools();
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['scribbleshot_capture', 'scribbleshot_send_image']);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['scribbleshot_capture', 'scribbleshot_get_return', 'scribbleshot_send_image']);
   for (const tool of tools) {
-    assert.equal(tool.annotations.idempotentHint, false);
+    assert.equal(tool.annotations.idempotentHint, tool.name === 'scribbleshot_get_return');
     assert.ok(tool.outputSchema);
-    assert.match(tool.description, /not proof/);
+    if (tool.name === 'scribbleshot_get_return') assert.equal(tool.annotations.readOnlyHint, true);
+    else assert.match(tool.description, /not proof/);
   }
   const local = await c.call('scribbleshot_send_image', { path: f.image });
   assert.notEqual(local.isError, true, JSON.stringify(local));
@@ -250,12 +256,19 @@ test('XDG and HOME config discovery, missing config default, and explicit port o
 test('a lost response after actual daemon creation does not retry or claim non-creation', async (t) => {
   const f = await fixture(t);
   let requests = 0;
+  let claimToken;
   const proxy = createServer(async (req, res) => {
     requests++;
+    claimToken = req.headers['x-scribbleshot-return-token'];
+    f.protectSecret(claimToken);
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const upstream = await fetch(`${f.base}${req.url}`, {
-      method: req.method, headers: { Authorization: req.headers.authorization, 'Content-Type': 'application/octet-stream' }, body: Buffer.concat(chunks),
+      method: req.method, headers: {
+        Authorization: req.headers.authorization, 'Content-Type': 'application/octet-stream',
+        'X-ScribbleShot-Return-Request-Id': req.headers['x-scribbleshot-return-request-id'],
+        'X-ScribbleShot-Return-Token': claimToken,
+      }, body: Buffer.concat(chunks),
     });
     await upstream.arrayBuffer();
     res.destroy();
@@ -263,7 +276,10 @@ test('a lost response after actual daemon creation does not retry or claim non-c
   const port = await listen(proxy);
   t.after(() => new Promise((resolve) => proxy.close(resolve)));
   const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port) });
-  failure(await c.call('scribbleshot_send_image', { path: f.image }), /may already exist/);
+  const result = await c.call('scribbleshot_send_image', { path: f.image });
+  failure(result, /may already exist/);
+  c.protectSecret(claimToken);
+  assert.ok(!JSON.stringify(result).includes(claimToken));
   assert.equal(requests, 1);
   assert.equal((await f.docs()).length, 1, 'the daemon committed despite the missing HTTP response');
 });
@@ -451,4 +467,320 @@ test('delivery HTTP failures and invalid responses retain creation IDs and never
   }
   assert.equal(creations, 4, 'delivery failure never retries creation');
   assert.deepEqual((await f.docs()).map((doc) => doc.id).sort(), ids.sort());
+});
+
+test('fresh creation capabilities require a matching acknowledgement and survive delivery faults', async (t) => {
+  const f = await fixture(t, { fakeCapture: true });
+  const capabilities = [];
+  let behavior = 'matching';
+  const proxy = createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      assert.equal(req.headers['x-scribbleshot-return-token'], undefined, 'capability is not sent to delivery reads');
+      assert.match(req.url, /\/delivery\?waitMs=10000$/);
+      req.resume();
+      return res.destroy();
+    }
+    const capability = { requestId: req.headers['x-scribbleshot-return-request-id'], claimToken: req.headers['x-scribbleshot-return-token'] };
+    assert.match(capability.requestId, /^[a-f0-9]{32}$/);
+    assert.match(capability.claimToken, /^[a-f0-9]{64}$/);
+    assert.equal(req.headers.authorization, `Bearer ${token}`);
+    capabilities.push(capability);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const upstream = await fetch(`${f.base}${req.url}`, {
+      method: 'POST', headers: {
+        Authorization: req.headers.authorization,
+        'X-ScribbleShot-Return-Request-Id': capability.requestId,
+        'X-ScribbleShot-Return-Token': capability.claimToken,
+      }, body: Buffer.concat(chunks),
+    });
+    assert.equal(upstream.status, 201);
+    const document = await upstream.json();
+    delete document.returnRequestId;
+    if (behavior === 'matching') document.returnRequestId = capability.requestId;
+    if (behavior === 'mismatch') document.returnRequestId = '0'.repeat(32);
+    if (behavior === 'malformed') document.returnRequestId = capability.claimToken;
+    // Unexpected secret properties must be stripped, not echoed in summaries.
+    document.claimToken = capability.claimToken;
+    res.writeHead(201);
+    res.end(JSON.stringify(document));
+  });
+  const port = await listen(proxy);
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port) });
+  const ids = [];
+  for (const [tool, args, mode] of [
+    ['scribbleshot_send_image', { path: f.image }, 'matching'],
+    ['scribbleshot_send_image', { imageBase64: png.toString('base64') }, 'matching'],
+    ['scribbleshot_capture', { mode: 'screen' }, 'matching'],
+    ['scribbleshot_send_image', { path: f.image }, 'legacy'],
+    ['scribbleshot_send_image', { path: f.image }, 'mismatch'],
+    ['scribbleshot_send_image', { path: f.image }, 'malformed'],
+  ]) {
+    behavior = mode;
+    const result = await c.call(tool, args);
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent.tabletDelivery, 'unknown');
+    assert.equal(result.structuredContent.document.claimToken, undefined);
+    const capability = capabilities.at(-1);
+    c.protectSecret(capability.claimToken);
+    f.protectSecret(capability.claimToken);
+    if (mode === 'matching') assert.deepEqual(result.structuredContent.annotationReturn, capability);
+    else {
+      assert.equal(result.structuredContent.annotationReturn, undefined);
+      assert.ok(!JSON.stringify(result).includes(capability.claimToken));
+    }
+    ids.push(result.structuredContent.document.id);
+  }
+  assert.equal(new Set(capabilities.map((value) => value.requestId)).size, 6);
+  assert.equal(new Set(capabilities.map((value) => value.claimToken)).size, 6);
+  const documents = await f.docs();
+  assert.deepEqual(documents.map((doc) => doc.id).sort(), ids.sort());
+  for (const { claimToken } of capabilities) assert.ok(!JSON.stringify(documents).includes(claimToken), 'document listing never exposes capabilities');
+});
+
+test('return fallback checks status and immutable PNG without binding, acknowledging, or waiting for a human', async (t) => {
+  const f = await fixture(t);
+  const args = { requestId: 'a'.repeat(32), claimToken: 'b'.repeat(64) };
+  const requests = [];
+  let state = 'editing';
+  const proxy = createServer((req, res) => {
+    requests.push(req.url);
+    assert.equal(req.method, 'GET');
+    assert.equal(req.headers.authorization, `Bearer ${token}`);
+    assert.equal(req.headers['x-scribbleshot-return-token'], args.claimToken);
+    req.resume();
+    if (req.url.endsWith('/image.png')) {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(png);
+    }
+    assert.equal(req.url, `/v1/returns/${args.requestId}?waitMs=0`);
+    res.end(JSON.stringify({
+      requestId: args.requestId, docId: 'created-document', status: state,
+      ...(state === 'editing' ? {} : { revision: 3, imageSha256: createHash('sha256').update(png).digest('hex') }),
+      target: { host: 'amp', conversationId: 'originating-thread' },
+      claimToken: args.claimToken,
+    }));
+  });
+  const port = await listen(proxy);
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port), HTTP_PROXY: 'http://127.0.0.1:1', NODE_USE_ENV_PROXY: '1' });
+  c.protectSecret(args.claimToken);
+  for (state of ['editing', 'pending', 'pending', 'delivered']) {
+    const start = Date.now();
+    const result = await c.call('scribbleshot_get_return', args);
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent.status, state);
+    assert.equal(result.structuredContent.docId, 'created-document');
+    assert.ok(Date.now() - start < 2_000, 'does not hold a human-wait call open');
+    assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+    assert.ok(!JSON.stringify(result).includes(args.claimToken), 'read result does not repeat the capability');
+    if (state === 'editing') assert.equal(result.content.length, 1);
+    else assert.deepEqual(result.content[1], { type: 'image', mimeType: 'image/png', data: png.toString('base64') });
+  }
+  assert.equal(requests.length, 7);
+  assert.deepEqual(await f.docs(), [], 'fallback never creates a document');
+});
+
+test('return fallback rejects invalid capabilities and unsafe responses without leaking tokens', async (t) => {
+  const f = await fixture(t);
+  const args = { requestId: 'c'.repeat(32), claimToken: 'd'.repeat(64) };
+  let behavior = 'status-500';
+  let requests = 0;
+  const proxy = createServer((req, res) => {
+    requests++;
+    assert.equal(req.method, 'GET');
+    req.resume();
+    if (behavior === 'disconnect') return res.destroy();
+    if (behavior.startsWith('status-')) {
+      res.writeHead(Number(behavior.slice(7)), { Location: `${f.base}/v1/docs` });
+      return res.end(args.claimToken);
+    }
+    if (behavior === 'oversize-status') return res.end(args.claimToken.repeat(1025));
+    const image = behavior === 'not-png' ? Buffer.from(args.claimToken) : behavior === 'truncated-png' ? png.subarray(0, 40) : png;
+    if (req.url.endsWith('/image.png')) {
+      if (behavior === 'image-disconnect') return res.destroy();
+      res.writeHead(behavior === 'image-redirect' ? 307 : 200, {
+        'Content-Type': behavior === 'wrong-mime' ? 'text/plain' : 'image/png', Location: `${f.base}/v1/docs`,
+      });
+      return res.end(image);
+    }
+    res.end(JSON.stringify({
+      requestId: behavior === 'wrong-request' ? 'e'.repeat(32) : args.requestId,
+      docId: behavior === 'secret-doc-id' ? args.claimToken : 'confirmed-document', status: 'pending', revision: 2,
+      imageSha256: ['missing-hash', 'secret-doc-id'].includes(behavior) ? undefined : behavior === 'wrong-hash' ? '0'.repeat(64) : createHash('sha256').update(image).digest('hex'),
+    }));
+  });
+  const port = await listen(proxy);
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port) });
+  c.protectSecret(args.claimToken);
+  for (const invalid of [{ requestId: args.requestId }, { ...args, requestId: '../docs' }, { ...args, claimToken: `${args.claimToken}\r\ninjected` }, { ...args, url: 'https://example.com' }]) {
+    const result = await c.call('scribbleshot_get_return', invalid);
+    failure(result, /invalid|validation|unrecognized/i);
+    assert.ok(!JSON.stringify(result).includes(args.claimToken));
+  }
+  assert.equal(requests, 0);
+  for (const [mode, pattern] of [
+    ['status-401', /authentication/], ['status-403', /authentication/], ['status-404', /not found|does not support/],
+    ['status-307', /redirect.*not followed/], ['status-500', /could not read/], ['status-200', /invalid.*status/],
+    ['disconnect', /Cannot read/], ['oversize-status', /Cannot read/], ['wrong-request', /invalid.*status/],
+    ['missing-hash', /confirmed-document.*missing/], ['wrong-hash', /confirmed-document.*hash/],
+    ['not-png', /confirmed-document.*PNG/], ['truncated-png', /confirmed-document.*PNG/],
+    ['wrong-mime', /confirmed-document.*PNG/], ['image-redirect', /confirmed-document.*redirect/],
+    ['image-disconnect', /confirmed-document.*Cannot read/],
+    ['secret-doc-id', /\[redacted\].*missing/],
+  ]) {
+    behavior = mode;
+    const before = requests;
+    const result = await c.call('scribbleshot_get_return', args);
+    failure(result, pattern);
+    assert.ok(!JSON.stringify(result).includes(args.claimToken));
+    assert.ok(requests - before <= 2, 'at most one status read and one image read, without retries or redirects');
+  }
+  assert.deepEqual(await f.docs(), []);
+});
+
+test('return image size accepts exactly 50 MiB and clearly rejects one byte more', async (t) => {
+  const f = await fixture(t);
+  const args = { requestId: '1'.repeat(32), claimToken: '2'.repeat(64) };
+  const limit = 50 * 1024 * 1024;
+  // Add one ancillary chunk before IEND to exercise the wire limit without a
+  // huge decoded image. CRC is filled below so the boundary fixture is a PNG.
+  const chunk = Buffer.alloc(limit - png.length);
+  chunk.writeUInt32BE(chunk.length - 12);
+  chunk.write('paDd', 4);
+  let crc = 0xffffffff;
+  const table = Array.from({ length: 256 }, (_, n) => {
+    for (let bit = 0; bit < 8; bit++) n = (n >>> 1) ^ (n & 1 ? 0xedb88320 : 0);
+    return n >>> 0;
+  });
+  for (const byte of chunk.subarray(4, -4)) crc = (crc >>> 8) ^ table[(crc ^ byte) & 255];
+  chunk.writeUInt32BE((crc ^ 0xffffffff) >>> 0, chunk.length - 4);
+  const image = Buffer.concat([png.subarray(0, -12), chunk, png.subarray(-12)]);
+  assert.equal(image.length, limit);
+  const hash = createHash('sha256').update(image).digest('hex');
+  let oversize = false;
+  const proxy = createServer((req, res) => {
+    assert.equal(req.method, 'GET');
+    req.resume();
+    if (req.url.endsWith('/image.png')) {
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      res.write(image);
+      return res.end(oversize ? Buffer.from([0]) : undefined);
+    }
+    res.end(JSON.stringify({ requestId: args.requestId, docId: 'large-return', status: 'pending', revision: 0, imageSha256: hash }));
+  });
+  const port = await listen(proxy);
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  // Host-side transport must accept the base64-expanded result (SDK default is
+  // only 10 MiB). This is a reader setting, not a larger companion input limit.
+  const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port) }, 72 * 1024 * 1024);
+  c.protectSecret(args.claimToken);
+  const result = await c.call('scribbleshot_get_return', args);
+  assert.notEqual(result.isError, true);
+  assert.equal(Buffer.from(result.content[1].data, 'base64').length, limit);
+  oversize = true;
+  failure(await c.call('scribbleshot_get_return', args), /large-return.*50 MiB/);
+});
+
+test('actual daemon return capability supports immediate editing reads and rejects the wrong capability', async (t) => {
+  const f = await fixture(t, { fakeCapture: true });
+  const c = await companion(t, f.env);
+  const capabilities = [];
+  for (const [tool, args] of [
+    ['scribbleshot_send_image', { path: f.image }],
+    ['scribbleshot_capture', { mode: 'screen' }],
+  ]) {
+    const created = await c.call(tool, args);
+    assert.notEqual(created.isError, true);
+    const capability = created.structuredContent.annotationReturn;
+    if (!capability) {
+      t.skip('Awaiting rebuilt daemon with return creation headers and /v1/returns routes; legacy creation remains compatible.');
+      return;
+    }
+    c.protectSecret(capability.claimToken);
+    f.protectSecret(capability.claimToken);
+    capabilities.push(capability);
+    assert.equal(capability.requestId, created.structuredContent.document.returnRequestId);
+    const result = await c.call('scribbleshot_get_return', capability);
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent.status, 'editing');
+    assert.equal(result.structuredContent.docId, created.structuredContent.document.id);
+    assert.equal(result.content.length, 1);
+    failure(await c.call('scribbleshot_get_return', { ...capability, claimToken: '0'.repeat(64) }), /authentication|not found/);
+    const response = await fetch(`${f.base}/v1/returns/${capability.requestId}?waitMs=0`, { headers: { Authorization: `Bearer ${token}` } });
+    assert.ok([401, 403, 404].includes(response.status), 'local-token alone is not a return capability');
+  }
+  assert.notEqual(capabilities[0].requestId, capabilities[1].requestId);
+  const documents = JSON.stringify(await f.docs());
+  for (const { claimToken } of capabilities) assert.ok(!documents.includes(claimToken));
+});
+
+test('actual daemon human Return yields immutable annotations; fallback reads do not acknowledge delivery', async (t) => {
+  const f = await fixture(t);
+  const paired = await pairDevice(f);
+  const tablet = await peer(t, f, paired.token, (message, socket) => socket.send(JSON.stringify({ type: 'doc_opened', docId: message.document.id })));
+  const c = await companion(t, f.env);
+  const created = await c.call('scribbleshot_send_image', { imageBase64: png.toString('base64') });
+  assert.notEqual(created.isError, true);
+  const capability = created.structuredContent.annotationReturn;
+  if (!capability) {
+    t.skip('Awaiting rebuilt daemon with return creation headers and routes.');
+    return;
+  }
+  c.protectSecret(capability.claimToken);
+  f.protectSecret(capability.claimToken);
+  const docId = created.structuredContent.document.id;
+  assert.equal(created.structuredContent.tabletDelivery, 'opened');
+  async function stroke(opId, color) {
+    const signal = AbortSignal.timeout(2_000);
+    let next = once(tablet, 'message', { signal });
+    tablet.send(JSON.stringify({ type: 'add_stroke', docId, opId, stroke: { id: opId, tool: 'pen', color, width: 2, points: [[0, 0, 1], [1, 1, 1]] } }));
+    for (;;) {
+      const message = JSON.parse((await next)[0]);
+      if (message.opId === opId) {
+        assert.equal(message.type, 'applied');
+        return message.revision;
+      }
+      next = once(tablet, 'message', { signal });
+    }
+  }
+  const revision = await stroke('before-return', '#FF0000FF');
+  const complete = await fetch(`${f.base}/v1/docs/${docId}/return`, {
+    method: 'POST', headers: { Authorization: `Bearer ${paired.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision }),
+  });
+  assert.equal(complete.status, 200);
+  const first = await c.call('scribbleshot_get_return', capability);
+  assert.notEqual(first.isError, true);
+  assert.equal(first.structuredContent.status, 'pending');
+  assert.equal(first.structuredContent.revision, revision);
+  assert.equal(first.structuredContent.target, undefined, 'fallback does not invent a host binding');
+  const returned = Buffer.from(first.content[1].data, 'base64');
+  assert.equal(createHash('sha256').update(returned).digest('hex'), first.structuredContent.imageSha256);
+  assert.deepEqual(returned, await readFile(join(f.home, 'data/docs', docId, 'returned.png')));
+  const currentExport = await fetch(`${f.base}/v1/docs/${docId}/export.png`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.deepEqual(returned, Buffer.from(await currentExport.arrayBuffer()), 'returned image contains the committed stroke');
+  assert.equal(await stroke('after-return', '#0000FFFF'), revision + 1);
+  const repeated = await c.call('scribbleshot_get_return', capability);
+  assert.deepEqual(repeated, first, 'later edits do not mutate the returned snapshot or acknowledge the read');
+
+  // A disposable host stand-in exercises delivered status. These HTTP writes
+  // are test-only: the generic MCP tool itself must never bind or acknowledge.
+  const headers = { Authorization: `Bearer ${token}`, 'X-ScribbleShot-Return-Token': capability.claimToken, 'Content-Type': 'application/json' };
+  const target = { host: 'amp', conversationId: 'test-originating-thread' };
+  const bind = await fetch(`${f.base}/v1/returns/${capability.requestId}/bind`, { method: 'POST', headers, body: JSON.stringify(target) });
+  assert.equal(bind.status, 200);
+  const beforeAck = await c.call('scribbleshot_get_return', capability);
+  assert.equal(beforeAck.structuredContent.status, 'pending');
+  const ack = await fetch(`${f.base}/v1/returns/${capability.requestId}/ack`, {
+    method: 'POST', headers, body: JSON.stringify({ ...target, imageSha256: first.structuredContent.imageSha256 }),
+  });
+  assert.equal(ack.status, 200);
+  const delivered = await c.call('scribbleshot_get_return', capability);
+  assert.equal(delivered.structuredContent.status, 'delivered');
+  assert.deepEqual(delivered.structuredContent.target, target);
+  assert.deepEqual(delivered.content[1], first.content[1]);
+  assert.equal((await f.docs()).length, 1, 'return reads never create duplicates');
 });

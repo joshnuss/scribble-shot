@@ -6,7 +6,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, Notify};
 use crate::{config::{self, Config, Paths, Device}, model::{Op, Outcome}, protocol::{ClientMsg, ServerMsg, DocSummary, PROTOCOL_VERSION, valid_id, parse_color}, store::{Store, normalize_image, MAX_UPLOAD_BYTES}, os, render};
 
-type Error = (StatusCode, String);
+pub(crate) type Error = (StatusCode, String);
 struct Peer { client_id: String, device_name: String, device_id: Option<String>, tx: mpsc::Sender<String> }
 struct Pairing { code: String, expires: Instant, failures: u8 }
 pub struct AppState {
@@ -19,6 +19,8 @@ pub struct AppState {
     pairing: Mutex<Option<Pairing>>,
     opened: Mutex<HashMap<String, HashSet<String>>>,
     delivery_changed: Notify,
+    pub(crate) return_changed: Notify,
+    pub(crate) return_lock: Mutex<()>,
 }
 impl AppState {
     pub fn new(paths: Paths, config: Config) -> std::io::Result<Arc<Self>> {
@@ -29,9 +31,10 @@ impl AppState {
             devices: Mutex::new(config::load_devices(&paths)), paths,
             store: Mutex::new(store), peers: Mutex::new(HashMap::new()), pairing: Mutex::new(None),
             opened: Mutex::new(HashMap::new()), delivery_changed: Notify::new(),
+            return_changed: Notify::new(), return_lock: Mutex::new(()),
         }))
     }
-    fn authorize(&self, headers: &HeaderMap, local: bool) -> Result<(), Error> {
+    pub(crate) fn authorize(&self, headers: &HeaderMap, local: bool) -> Result<(), Error> {
         let token = headers.get(header::AUTHORIZATION).and_then(|s| s.to_str().ok()).and_then(|s| s.strip_prefix("Bearer "));
         if token == Some(&self.local_token) { return Ok(()); }
         if let Some(token) = token {
@@ -42,7 +45,7 @@ impl AppState {
         }
         Err((StatusCode::UNAUTHORIZED, "invalid or missing token".into()))
     }
-    fn broadcast(&self, msg: &ServerMsg, except: Option<&str>) {
+    pub(crate) fn broadcast(&self, msg: &ServerMsg, except: Option<&str>) {
         let text = serde_json::to_string(msg).unwrap();
         self.peers.lock().unwrap().retain(|id, peer| Some(id.as_str()) == except || peer.tx.try_send(text.clone()).is_ok());
         self.delivery_changed.notify_waiters();
@@ -55,12 +58,12 @@ impl AppState {
         }
     }
     pub fn add_document(&self, title: &str, bytes: &[u8]) -> Result<DocSummary, String> {
-        self.add_document_with_origin(title, bytes, None)
+        self.add_document_with_origin(title, bytes, None, None)
     }
-    fn add_document_with_origin(&self, title: &str, bytes: &[u8], origin: Option<String>) -> Result<DocSummary, String> {
+    fn add_document_with_origin(&self, title: &str, bytes: &[u8], origin: Option<String>, annotation_return: Option<crate::returns::ReturnRequest>) -> Result<DocSummary, String> {
         let (png, w, h) = normalize_image(bytes)?;
         let mut store = self.store.lock().unwrap();
-        let doc = store.create(title, &png, w, h).map_err(|e| e.to_string())?.snapshot();
+        let doc = store.create(title, &png, w, h, annotation_return).map_err(|e| e.to_string())?.snapshot();
         if origin.as_deref() == Some("mcp") {
             self.opened.lock().unwrap().insert(doc.summary.id.clone(), HashSet::new());
         }
@@ -107,6 +110,11 @@ pub fn router(s: Arc<AppState>) -> Router {
         .route("/v1/docs/{id}/image", get(image))
         .route("/v1/docs/{id}/delivery", get(delivery))
         .route("/v1/docs/{id}/export.png", get(export_image))
+        .route("/v1/docs/{id}/return", post(crate::returns::complete))
+        .route("/v1/returns/{id}", get(crate::returns::poll))
+        .route("/v1/returns/{id}/bind", post(crate::returns::bind))
+        .route("/v1/returns/{id}/image.png", get(crate::returns::image))
+        .route("/v1/returns/{id}/ack", post(crate::returns::acknowledge))
         .route("/v1/ws", get(ws))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)).with_state(s)
 }
@@ -190,27 +198,34 @@ async fn delivery(State(s): State<Arc<AppState>>, h: HeaderMap, Path(id): Path<S
 }
 #[derive(Deserialize)]
 struct Title { title: Option<String>, origin: Option<String> }
-async fn open(s: Arc<AppState>, title: String, bytes: Vec<u8>, origin: Option<String>) -> Result<Response, Error> {
-    let doc = tokio::task::spawn_blocking(move || s.add_document_with_origin(&title, &bytes, origin)).await
+async fn open(s: Arc<AppState>, title: String, bytes: Vec<u8>, origin: Option<String>, annotation_return: Option<crate::returns::ReturnRequest>) -> Result<Response, Error> {
+    let request_id = annotation_return.as_ref().map(|r| r.request_id.clone());
+    let doc = tokio::task::spawn_blocking(move || s.add_document_with_origin(&title, &bytes, origin, annotation_return)).await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    Ok((StatusCode::CREATED, Json(doc)).into_response())
+    let mut value = serde_json::to_value(doc).unwrap();
+    if let Some(id) = request_id { value["returnRequestId"] = id.into(); }
+    Ok((StatusCode::CREATED, Json(value)).into_response())
 }
 async fn upload(State(s): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Title>, bytes: Bytes) -> Result<Response, Error> {
-    s.authorize(&h, false)?; open(s, q.title.unwrap_or_else(|| "Image".into()), bytes.to_vec(), q.origin).await
+    s.authorize(&h, false)?;
+    let annotation_return = crate::returns::ReturnRequest::from_headers(&h)?;
+    if annotation_return.is_some() { s.authorize(&h, true)?; }
+    open(s, q.title.unwrap_or_else(|| "Image".into()), bytes.to_vec(), q.origin, annotation_return).await
 }
 async fn paste(State(s): State<Arc<AppState>>, h: HeaderMap) -> Result<Response, Error> {
     s.authorize(&h, true)?;
     let bytes = tokio::task::spawn_blocking(os::clipboard_read_image).await.unwrap().map_err(|e| (StatusCode::BAD_REQUEST,e))?;
-    open(s, "Pasted image".into(), bytes, None).await
+    open(s, "Pasted image".into(), bytes, None, None).await
 }
 #[derive(Deserialize)]
 struct Capture { mode: String, #[serde(default)] delay: u64, #[serde(default)] pointer: bool, origin: Option<String> }
 async fn capture(State(s): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Capture>) -> Result<Response, Error> {
     s.authorize(&h, true)?;
+    let annotation_return = crate::returns::ReturnRequest::from_headers(&h)?;
     let mode = q.mode.parse().map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let bytes = tokio::task::spawn_blocking(move || os::capture(mode, q.delay, q.pointer)).await.unwrap().map_err(|e| (StatusCode::BAD_REQUEST,e))?;
-    open(s, "Screenshot".into(), bytes, q.origin).await
+    open(s, "Screenshot".into(), bytes, q.origin, annotation_return).await
 }
 async fn image(State(s): State<Arc<AppState>>, h: HeaderMap, Path(id): Path<String>) -> Result<Response, Error> {
     s.authorize(&h, false)?;
