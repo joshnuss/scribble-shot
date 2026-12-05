@@ -66,6 +66,21 @@ To run from the repository root, first `cargo build --workspace --locked`; then 
 The Backend CI workflow now runs these cross-language tests as well. This verifies protocol behavior on
 loopback, not Flutter rendering, touch input, Tailscale latency, or Android background execution.
 
+## TypeScript MCP companion — 2026-12-05
+
+`apps/mcp` implements local stdio tools for screenshot capture and existing-image import through the
+same daemon HTTP endpoints. Image input is either an absolute desktop path (50 MiB limit) or base64
+bytes (6 MiB limit to fit the MCP transport). The companion reads the local daemon token, bypasses HTTP
+proxies, refuses redirects, and never retries session creation. A successful result explicitly reports
+tablet delivery as unconfirmed.
+
+Executed `npm --prefix apps/mcp test`: strict TypeScript compilation and all 8 integration tests pass.
+They use the official MCP client over a spawned stdio process and an actual disposable Rust daemon.
+Checks include persisted image hashes, input boundaries, configuration/authentication errors without
+credential leakage, capture argument/error routing, and a lost response after document creation that
+does not trigger a duplicate request. `npm audit --omit=dev` reported zero vulnerabilities.
+Graphical capture success, an assistant host setup, and physical tablet notifications remain untested.
+
 ## Remaining implementation and device experiments
 
 - [x] Restore and validate the Rust daemon, CLI, and shared fixture baseline.
@@ -77,7 +92,7 @@ loopback, not Flutter rendering, touch input, Tailscale latency, or Android back
 - [ ] Test stylus pressure, hover, palm rejection, and local rendering responsiveness on physical hardware.
 - [ ] Test Linux capture modes, clipboard paste/copy, global shortcuts, Open With, and editor activation
   on the user's Wayland or X11 desktop.
-- [ ] Add the local TypeScript MCP companion with screenshot-capture and send-existing-image tools,
+- [x] Add the local TypeScript MCP companion with screenshot-capture and send-existing-image tools,
   routed through the daemon into the same tablet annotation/notification workflow.
 - [ ] Build a sideloadable APK and Linux desktop bundle with installation instructions.
 - [ ] Exercise screenshot → tablet notification → annotation → desktop clipboard on real devices;

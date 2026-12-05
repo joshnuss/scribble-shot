@@ -30,3 +30,12 @@ jobs:
         working-directory: packages/annotation
       - run: dart test
         working-directory: packages/annotation
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mcp/package-lock.json
+      - run: npm ci
+        working-directory: apps/mcp
+      - run: npm test
+        working-directory: apps/mcp

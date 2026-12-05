@@ -17,7 +17,10 @@ tests. The Flutter editors are not yet restored, so this is **not a finished app
   access to desktop-only endpoints. See [experiment results and remaining work](docs/experiments.md).
 - Working shared client: matching stroke geometry, durable offline edits, optimistic document state,
   reconnect/reconciliation, live previews/cursors, and hash-verified offline image caching.
-- Not yet restored: Flutter editors and Android service. The TypeScript MCP companion is also pending.
+- Working [TypeScript MCP companion](apps/mcp/README.md): local stdio tools for desktop capture and
+  importing an existing image from a desktop path or base64. Real MCP-to-daemon integration tests pass;
+  session creation does not confirm tablet notification delivery.
+- In progress: Flutter editors and Android service.
 - Not yet built: Android APK or Linux desktop installer.
 - Physical Android background delivery, stylus behavior, Tailscale networking, and desktop capture
   compatibility have **not** been validated on the user's devices.
