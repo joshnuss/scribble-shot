@@ -8,13 +8,16 @@ struct _MyApplication {
   GtkApplication parent_instance;
   gchar* pending_capture;
   gboolean dart_ready;
+  gboolean window_hidden;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
-  gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+  if (!self->window_hidden) {
+    gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+  }
 }
 
 static void window_method(FlMethodChannel* channel, FlMethodCall* call,
@@ -38,8 +41,10 @@ static void window_method(FlMethodChannel* channel, FlMethodCall* call,
     gtk_window_set_resizable(window, !capture);
     gtk_window_resize(window, capture ? 520 : 1080, capture ? 440 : 720);
   } else if (g_str_equal(method, "hide")) {
+    self->window_hidden = TRUE;
     gtk_widget_hide(GTK_WIDGET(window));
   } else if (g_str_equal(method, "show")) {
+    self->window_hidden = FALSE;
     gtk_window_deiconify(window);
     gtk_window_present(window);
   } else if (g_str_equal(method, "minimize")) {
