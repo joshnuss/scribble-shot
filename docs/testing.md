@@ -46,7 +46,8 @@ and pairing. Export and sync work before uninstalling. Do not rely on it as your
    temporarily turn it off under Settings → Security and privacy → Auto Blocker. Restore it and revoke
    the install permission afterward. If the device is managed, follow its administrator's policy.
 3. Install/sign in to Tailscale on both devices and connect them to the same tailnet.
-4. Open ScribbleShot on the desktop and choose **Pair tablet** (in the editor's three-dot menu).
+4. Open ScribbleShot on the desktop and choose **Pair tablet** from the capture dialog's ☰ menu
+   or the editor's three-dot menu.
    On the tablet enter `http://YOUR-DESKTOP-TAILSCALE-IP:7717` and the six-digit, five-minute code.
    Keep the address/code private. No public server is needed.
 5. In the tablet's three-dot menu choose **Enable background connection** and grant notification

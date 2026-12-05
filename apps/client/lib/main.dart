@@ -73,7 +73,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   String? _startupError, _active, _requestedDocument;
   bool _loading = true, _busy = false, _capture = true, _background = false;
   bool _notifications = false, _finger = false, _includePointer = false;
-  String _mode = 'region', _color = '#e95656ff';
+  String _mode = 'screen', _color = '#e95656ff';
   int _delay = 0;
   double _width = 4;
   EditorTool _tool = EditorTool.pen;
@@ -382,46 +382,52 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
-  Widget _titleBar() => Material(
-    color: const Color(0xff2d2d2d),
-    child: SizedBox(
-      height: 44,
-      child: Row(
-        children: [
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanStart: (_) =>
-                  unawaited(_run(() => DesktopBridge.invoke('drag'))),
-              child: const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                child: Text(
-                  'ScribbleShot',
-                  style: TextStyle(fontWeight: FontWeight.w600),
+  Widget _titleBar() => _capture && _client != null && !_loading
+      ? _captureHeader()
+      : Material(
+          color: const Color(0xff2d2d2d),
+          child: SizedBox(
+            height: 44,
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanStart: (_) =>
+                        unawaited(_run(() => DesktopBridge.invoke('drag'))),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      child: Text(
+                        'ScribbleShot',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                IconButton(
+                  tooltip: 'Minimize',
+                  onPressed: () => _run(() => DesktopBridge.invoke('minimize')),
+                  icon: const Icon(Icons.remove, size: 18),
+                ),
+                if (!_capture)
+                  IconButton(
+                    tooltip: 'Maximize or restore',
+                    onPressed: () =>
+                        _run(() => DesktopBridge.invoke('maximize')),
+                    icon: const Icon(Icons.crop_square, size: 16),
+                  ),
+                IconButton(
+                  tooltip: 'Close window',
+                  onPressed: () => _run(() => DesktopBridge.invoke('close')),
+                  icon: const Icon(Icons.close, size: 18),
+                ),
+              ],
             ),
           ),
-          IconButton(
-            tooltip: 'Minimize',
-            onPressed: () => _run(() => DesktopBridge.invoke('minimize')),
-            icon: const Icon(Icons.remove, size: 18),
-          ),
-          if (!_capture)
-            IconButton(
-              tooltip: 'Maximize or restore',
-              onPressed: () => _run(() => DesktopBridge.invoke('maximize')),
-              icon: const Icon(Icons.crop_square, size: 16),
-            ),
-          IconButton(
-            tooltip: 'Close window',
-            onPressed: () => _run(() => DesktopBridge.invoke('close')),
-            icon: const Icon(Icons.close, size: 18),
-          ),
-        ],
-      ),
-    ),
-  );
+        );
 
   Widget _setup() => Center(
     child: SingleChildScrollView(
@@ -542,136 +548,254 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
-  Widget _capturePanel() => SingleChildScrollView(
-    padding: const EdgeInsets.all(24),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _captureHeader() => Container(
+    height: 58,
+    decoration: const BoxDecoration(
+      color: Color(0xff2d2d2d),
+      border: Border(bottom: BorderSide(color: Color(0xff484848))),
+    ),
+    padding: const EdgeInsets.symmetric(horizontal: 12),
+    child: Row(
       children: [
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Take a screenshot',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
-              ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xff6db33f),
+            foregroundColor: const Color(0xff111111),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(4),
             ),
-            _connectionStatus(),
+          ),
+          onPressed: _busy || !_client!.connected ? null : _captureImage,
+          child: Text(_busy ? 'Working…' : 'Take Screenshot', maxLines: 1),
+        ),
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) =>
+                unawaited(_run(() => DesktopBridge.invoke('drag'))),
+            child: const SizedBox.expand(),
+          ),
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'Capture menu',
+          icon: const Icon(Icons.menu, size: 20, color: Color(0xffaaaaaa)),
+          onSelected: (action) {
+            if (action == 'pair') unawaited(_pairCode());
+            if (action == 'editor') _showEditor();
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(enabled: false, child: _connectionStatus()),
+            PopupMenuItem(
+              value: 'pair',
+              enabled: _client!.connected,
+              child: const Text('Pair tablet'),
+            ),
+            if (_client!.documents.isNotEmpty)
+              const PopupMenuItem(
+                value: 'editor',
+                child: Text('Back to editor'),
+              ),
           ],
         ),
-        const SizedBox(height: 8),
-        const Text(
-          'Capture here. Scribble there.',
-          style: TextStyle(color: Color(0xffbcbcbc)),
+        IconButton(
+          tooltip: 'Minimize',
+          onPressed: () => _run(() => DesktopBridge.invoke('minimize')),
+          icon: const Icon(Icons.remove, size: 20, color: Color(0xffaaaaaa)),
         ),
-        const SizedBox(height: 24),
-        Row(
-          children: [
-            for (final entry in [
-              ('region', Icons.crop_free, 'Selection'),
-              ('window', Icons.web_asset, 'Window'),
-              ('screen', Icons.desktop_windows_outlined, 'Screen'),
-            ])
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 3),
-                  child: OutlinedButton(
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      backgroundColor: _mode == entry.$1
-                          ? const Color(0xff514260)
-                          : null,
-                      side: BorderSide(
-                        color: _mode == entry.$1
-                            ? const Color(0xffb49ad8)
-                            : const Color(0xff606060),
+        IconButton(
+          tooltip: 'Close window',
+          onPressed: () => _run(() => DesktopBridge.invoke('close')),
+          icon: const Icon(Icons.close, size: 20, color: Color(0xffaaaaaa)),
+        ),
+      ],
+    ),
+  );
+
+  Widget _capturePanel() => Material(
+    color: const Color(0xff353535),
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(30, 28, 30, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Capture Area'),
+          const SizedBox(height: 10),
+          Container(
+            height: 104,
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xff222222)),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final entry in [
+                  ('screen', Icons.desktop_windows_outlined, 'Screen'),
+                  ('window', Icons.web_asset_outlined, 'Window'),
+                  ('region', Icons.crop_free, 'Selection'),
+                ])
+                  Expanded(
+                    child: MergeSemantics(
+                      child: Semantics(
+                        selected: _mode == entry.$1,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: entry.$1 == 'region'
+                                ? null
+                                : const Border(
+                                    right: BorderSide(color: Color(0xff262626)),
+                                  ),
+                          ),
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xffe6e6e6),
+                              backgroundColor: _mode == entry.$1
+                                  ? const Color(0xff8c6ec6)
+                                  : const Color(0xff414141),
+                              shape: const RoundedRectangleBorder(),
+                              padding: EdgeInsets.zero,
+                            ),
+                            onPressed: _busy
+                                ? null
+                                : () => setState(() => _mode = entry.$1),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(entry.$2, size: 28),
+                                const SizedBox(height: 10),
+                                Text(entry.$3, maxLines: 1),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                    onPressed: _busy
-                        ? null
-                        : () => setState(() => _mode = entry.$1),
-                    child: Column(
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 22),
+          Container(
+            decoration: BoxDecoration(
+              color: const Color(0xff3b3b3b),
+              border: Border.all(color: const Color(0xff252525)),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 50,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 15),
+                    child: Row(
                       children: [
-                        Icon(entry.$2, size: 25),
-                        const SizedBox(height: 8),
-                        Text(entry.$3, maxLines: 1),
+                        const Expanded(child: Text('Show Pointer')),
+                        Transform.scale(
+                          scale: .75,
+                          alignment: Alignment.centerRight,
+                          child: Switch(
+                            value: _includePointer,
+                            activeTrackColor: const Color(0xff8c6ec6),
+                            inactiveTrackColor: const Color(0xff606060),
+                            inactiveThumbColor: const Color(0xffdddddd),
+                            trackOutlineColor: const WidgetStatePropertyAll(
+                              Colors.transparent,
+                            ),
+                            onChanged: _busy
+                                ? null
+                                : (v) => setState(() => _includePointer = v),
+                          ),
+                        ),
                       ],
                     ),
                   ),
                 ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        Row(
-          children: [
-            const Text('Delay'),
-            const SizedBox(width: 10),
-            DropdownButton<int>(
-              value: _delay,
-              items: [
-                for (final n in [0, 3, 5, 10])
-                  DropdownMenuItem(value: n, child: Text('$n seconds')),
+                const Divider(height: 1, color: Color(0xff2a2a2a)),
+                SizedBox(
+                  height: 60,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 15),
+                    child: Row(
+                      children: [
+                        const Expanded(child: Text('Delay in Seconds')),
+                        Container(
+                          height: 36,
+                          decoration: BoxDecoration(
+                            border: Border.all(color: const Color(0xff2a2a2a)),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 36,
+                                child: Center(child: Text('$_delay')),
+                              ),
+                              IconButton(
+                                tooltip: 'Decrease delay',
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 36,
+                                  height: 36,
+                                ),
+                                padding: EdgeInsets.zero,
+                                onPressed: _busy || _delay == 0
+                                    ? null
+                                    : () => setState(() => _delay--),
+                                icon: const Icon(Icons.remove, size: 22),
+                              ),
+                              IconButton(
+                                tooltip: 'Increase delay',
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 36,
+                                  height: 36,
+                                ),
+                                padding: EdgeInsets.zero,
+                                onPressed: _busy || _delay == 10
+                                    ? null
+                                    : () => setState(() => _delay++),
+                                icon: const Icon(Icons.add, size: 22),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
-              onChanged: _busy ? null : (n) => setState(() => _delay = n!),
             ),
-            const Spacer(),
-            Checkbox(
-              value: _includePointer,
-              onChanged: _busy
-                  ? null
-                  : (v) => setState(() => _includePointer = v!),
-            ),
-            const Text('Include pointer'),
-          ],
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _busy || !_client!.connected ? null : _captureImage,
-          icon: const Icon(Icons.screenshot_monitor),
-          label: Text(_busy ? 'Working…' : 'Take screenshot', maxLines: 1),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
+          ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xffe6e6e6),
+                ),
                 onPressed: _busy || !_client!.connected ? null : _openImage,
-                icon: const Icon(Icons.folder_open),
-                label: const Text('Open image', maxLines: 1),
+                icon: const Icon(Icons.folder_open, size: 18),
+                label: const Text('Open image…', maxLines: 1),
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
+              const SizedBox(width: 10),
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xffe6e6e6),
+                ),
                 onPressed: _busy || !_client!.connected
                     ? null
                     : () => _acquire(
                         () =>
                             _client!.request('POST', '/v1/docs/from-clipboard'),
                       ),
-                icon: const Icon(Icons.content_paste),
+                icon: const Icon(Icons.content_paste, size: 18),
                 label: const Text('Paste image', maxLines: 1),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            TextButton.icon(
-              onPressed: _client!.connected ? _pairCode : null,
-              icon: const Icon(Icons.tablet_android, size: 18),
-              label: const Text('Pair tablet'),
-            ),
-            const Spacer(),
-            if (_client!.documents.isNotEmpty)
-              TextButton(
-                onPressed: _showEditor,
-                child: const Text('Back to editor'),
-              ),
-          ],
-        ),
-      ],
+            ],
+          ),
+        ],
+      ),
     ),
   );
 

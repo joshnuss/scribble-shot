@@ -24,9 +24,9 @@ static void window_method(FlMethodChannel* channel, FlMethodCall* call,
     const bool capture = g_str_equal(method, "capture");
     gtk_window_unmaximize(window);
     gtk_widget_set_size_request(GTK_WIDGET(window), capture ? 520 : 720,
-                                capture ? 460 : 480);
+                                capture ? 440 : 480);
     gtk_window_set_resizable(window, !capture);
-    gtk_window_resize(window, capture ? 520 : 1080, capture ? 460 : 720);
+    gtk_window_resize(window, capture ? 520 : 1080, capture ? 440 : 720);
   } else if (g_str_equal(method, "hide")) {
     gtk_widget_hide(GTK_WIDGET(window));
   } else if (g_str_equal(method, "show")) {
@@ -59,7 +59,7 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
-  gtk_window_set_default_size(window, 520, 460);
+  gtk_window_set_default_size(window, 520, 440);
   gtk_window_set_position(window, GTK_WIN_POS_CENTER);
   gtk_window_set_decorated(window, FALSE);
   gtk_window_set_resizable(window, FALSE);

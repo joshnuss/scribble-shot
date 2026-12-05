@@ -15,7 +15,7 @@ import 'package:scribbleshot_annotation/annotation.dart' as annotation;
 
 void main() {
   testWidgets(
-    'tablet keeps its active tab, opens notification taps, and edits shared history',
+    'shared editors preserve sessions, history, notifications and capture settings',
     (tester) async {
       final oldOverrides = HttpOverrides.current;
       HttpOverrides.global =
@@ -273,6 +273,88 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       expect(tester.takeException(), isNull);
       await capture('tablet-editor-shared');
+
+      const windowChannel = MethodChannel('com.scribbleshot/window');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowChannel,
+        (_) async => null,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          windowChannel,
+          null,
+        ),
+      );
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: boundary,
+          child: ScribbleShotApp(connection: settings),
+        ),
+      );
+      await tester.tap(find.byTooltip('New screenshot'));
+      // Match the resize performed by the native window bridge.
+      await tester.binding.setSurfaceSize(const Size(520, 440));
+      await tester.pumpAndSettle();
+      expect(find.text('Take Screenshot'), findsOneWidget);
+      expect(find.text('Capture Area'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: find.byTooltip('Decrease delay'),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      for (var i = 0; i < 10; i++) {
+        await tester.tap(find.byTooltip('Increase delay'));
+        await tester.pump();
+      }
+      expect(find.text('10'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: find.byTooltip('Increase delay'),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byTooltip('Decrease delay'));
+      await tester.pump();
+      expect(find.text('9'), findsOneWidget);
+      await tester.tap(find.byType(Switch));
+      await tester.pump();
+      expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+      await tester.tap(find.text('Selection'));
+      await tester.pump();
+      final semantics = tester.ensureSemantics();
+      try {
+        await tester.pump();
+        expect(
+          tester
+              .getSemantics(find.text('Selection'))
+              .flagsCollection
+              .isSelected,
+          ui.Tristate.isTrue,
+        );
+      } finally {
+        semantics.dispose();
+      }
+      await tester.tap(find.byTooltip('Capture menu'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pair tablet'), findsOneWidget);
+      await tester.tap(find.text('Back to editor'));
+      await tester.binding.setSurfaceSize(const Size(1080, 720));
+      await tester.pumpAndSettle();
+      expect(find.byType(AnnotationCanvas), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }
