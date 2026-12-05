@@ -69,5 +69,9 @@ jobs:
         working-directory: apps/client
       - run: flutter build apk --release --target-platform android-arm64
         working-directory: apps/client
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-${{ runner.os }}-${{ hashFiles('apps/client/android/app/build.gradle.kts', 'apps/client/android/app/src/test/**') }}
       - run: ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --max-workers=2
         working-directory: apps/client/android
