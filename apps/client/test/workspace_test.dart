@@ -819,7 +819,12 @@ done
         ) as Map<String, dynamic>;
         return result['id'] as String;
       }))!;
-      await until(() => find.text('Return to assistant').evaluate().isNotEmpty);
+      await until(() => find.text('Save reply').evaluate().isNotEmpty);
+      expect(find.text('Return to assistant'), findsNothing);
+      expect(
+        find.textContaining('Automatic return is not connected.'),
+        findsOneWidget,
+      );
       await until(() => find.byType(AnnotationCanvas).evaluate().isNotEmpty);
       await tester.tap(find.byTooltip('Pen'));
       await tester.pumpAndSettle();
@@ -840,9 +845,14 @@ done
             null,
       );
       await tester.pumpAndSettle();
-      await capture('tablet-return-editing');
-      await tester.tap(find.text('Return to assistant'));
-      await until(() => find.text('Return pending').evaluate().isNotEmpty);
+      await capture('tablet-reply-unbound');
+      await tester.tap(find.text('Save reply'));
+      await until(() => find.text('Reply saved').evaluate().isNotEmpty);
+      expect(
+        find.text('Return pending'),
+        findsNothing,
+        reason: 'No destination is bound, so automatic delivery must not be implied',
+      );
       expect(
         find.text('Returned'),
         findsNothing,
@@ -855,7 +865,7 @@ done
         isNull,
       );
       await tester.pumpAndSettle();
-      await capture('tablet-return-pending');
+      await capture('tablet-reply-saved');
       await tester.runAsync(() async {
         final returned = await returnRequest(
           'GET',
@@ -874,6 +884,16 @@ done
           '/v1/returns/$returnId/bind',
           json: {'host': 'amp', 'conversationId': 'origin-thread'},
         );
+      });
+      await until(() => find.text('Return pending').evaluate().isNotEmpty);
+      expect(find.text('Reply saved'), findsNothing);
+      expect(
+        find.textContaining('Ask the originating assistant'),
+        findsNothing,
+      );
+      await tester.pumpAndSettle();
+      await capture('tablet-return-bound');
+      await tester.runAsync(() async {
         final status = jsonDecode(
           utf8.decode(await returnRequest('GET', '/v1/returns/$returnId')),
         ) as Map<String, dynamic>;

@@ -119,12 +119,13 @@ and ScribbleShot reported connected. Do not share pairing tokens, private screen
 - Copy shows **Copying…** while awaiting the desktop, then a checkmark and **Copied** for two seconds
   after the matching acknowledgement. Failures/disconnection or 30 seconds without confirmation
   show **Retry copy** with error details in its tooltip. No clipboard snackbar covers the canvas.
-- Images sent by a return-capable MCP companion show **Return to assistant** instead. It freezes the
+- Images whose originating host adapter has bound a destination show **Return to assistant**. It freezes the
   current synced revision and copies the same PNG to the desktop. **Return pending** means saved, not
   delivered; **Returned** requires the originating host adapter's acknowledgement. Later edits do not
   replace that completed return. The menu retains **Copy image to Desktop** for further copies.
-  Without a supported host adapter, use `scribbleshot_get_return` explicitly; plain MCP does not wake
-  the assistant. Test exact originating-conversation delivery before relying on automatic return.
+  Without a bound destination, the button is **Save reply**, then **Reply saved**, with a visible notice
+  to ask the originating assistant to retrieve it using `scribbleshot_get_return`. Plain MCP does not wake
+  the assistant. Binding a destination updates these controls live without recreating the image.
 - Existing documents and pairing need no migration. Back up the daemon data before downgrading:
   older daemons can discard new return metadata when saving a document.
 

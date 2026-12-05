@@ -53,6 +53,8 @@ pub struct ReturnRequest {
 pub struct ReturnStatus {
     pub request_id: String,
     pub status: String,
+    #[serde(default)]
+    pub destination_bound: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
 }
@@ -80,6 +82,7 @@ impl ReturnRequest {
     pub fn status(&self) -> ReturnStatus {
         ReturnStatus {
             request_id: self.request_id.clone(),
+            destination_bound: self.target.is_some(),
             status: match &self.completion {
                 None => "editing",
                 Some(c) if c.delivered => "delivered",
@@ -174,9 +177,15 @@ pub async fn bind(
     if request.target.as_ref().is_some_and(|old| old != &target) {
         return Err((StatusCode::CONFLICT, "return target is already bound".into()));
     }
+    let newly_bound = request.target.is_none();
     request.target = Some(target);
     let result = response(&doc);
+    let snapshot = doc.snapshot();
+    let closed = doc.closed;
     save(&s, &mut store, doc)?;
+    if newly_bound && !closed {
+        s.broadcast(&ServerMsg::DocSnapshot { document: snapshot }, None);
+    }
     Ok(Json(result))
 }
 

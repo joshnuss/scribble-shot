@@ -56,7 +56,7 @@ Host endpoints require both local Bearer authentication and `X-ScribbleShot-Retu
 - `GET /v1/returns/{requestId}/image.png`: immutable completion PNG, HTTP 409 before completion. Reading does not acknowledge delivery.
 - `POST /v1/returns/{requestId}/ack`: JSON `host`, `conversationId`, and `imageSha256`; only the bound target and matching image may mark delivery. Adapters must first confirm receipt in the originating conversation, not merely enqueue an append.
 
-Snapshots optionally contain `annotationReturn` with only `requestId`, `status`, and completion `revision`. Status changes broadcast `doc_snapshot` without changing annotation history; closed documents are not reopened. Pending completions survive daemon restart and retention cleanup. No endpoint broadcasts to assistants or selects an active conversation. Plain MCP retrieval does not automatically wake an assistant; that requires a host-specific adapter.
+Snapshots optionally contain `annotationReturn` with only `requestId`, `status`, `destinationBound`, and completion `revision`. `destinationBound` is false until a host adapter binds the originating conversation; it does not reveal the target or prove the adapter is currently online. Older snapshots without the flag default to false. Initial binding and status changes broadcast `doc_snapshot` without changing annotation history; closed documents are not reopened. Pending completions survive daemon restart and retention cleanup. No endpoint broadcasts to assistants or selects an active conversation. Plain MCP retrieval does not automatically wake an assistant; that requires a host-specific adapter.
 
 ## Identifiers
 

@@ -987,10 +987,17 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final returning = annotationReturn != null;
     final returned = annotationReturn?.status == 'delivered';
     final returnPending = annotationReturn?.status == 'pending';
+    final automaticReturn =
+        returned || annotationReturn?.destinationBound == true;
+    final manualReplyHelp = returnPending
+        ? 'Reply saved. Ask the originating assistant to retrieve it; automatic return is not connected.'
+        : 'Automatic return is not connected. Save a reply, then ask the originating assistant to retrieve it.';
     final returnHelp = returned
         ? 'Revision ${annotationReturn!.revision} was delivered to the originating assistant. Later edits are not included.'
+        : !automaticReturn
+        ? manualReplyHelp
         : returnPending
-        ? 'Revision ${annotationReturn!.revision} is saved, awaiting the originating assistant. An offline or unsupported assistant has not received it.'
+        ? 'Revision ${annotationReturn!.revision} is saved, awaiting receipt confirmation from the originating assistant.'
         : 'Copy to the desktop clipboard and return this revision only to the assistant that sent it';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1104,7 +1111,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                 : copyError != null
                                 ? Icons.error_outline
                                 : returnPending
-                                ? Icons.schedule
+                                ? automaticReturn
+                                      ? Icons.schedule
+                                      : Icons.save_outlined
                                 : returning
                                 ? Icons.reply
                                 : Icons.copy,
@@ -1113,16 +1122,24 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           label: Text(
                             copying
                                 ? returning
-                                      ? 'Returning…'
+                                      ? automaticReturn
+                                            ? 'Returning…'
+                                            : 'Saving reply…'
                                       : 'Copying…'
                                 : returning
                                 ? copyError != null
-                                      ? 'Retry return'
+                                      ? automaticReturn
+                                            ? 'Retry return'
+                                            : 'Retry save'
                                       : returned
                                       ? 'Returned'
                                       : returnPending
-                                      ? 'Return pending'
-                                      : 'Return to assistant'
+                                      ? automaticReturn
+                                            ? 'Return pending'
+                                            : 'Reply saved'
+                                      : automaticReturn
+                                      ? 'Return to assistant'
+                                      : 'Save reply'
                                 : copied
                                 ? 'Copied'
                                 : copyError != null
@@ -1214,6 +1231,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 ],
               ),
             ),
+          ),
+        if (returning && !automaticReturn && (_desktop || !_canvasOnly))
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(manualReplyHelp, style: const TextStyle(fontSize: 13)),
           ),
         if (_desktop) _toolbar(),
         if (!client.connected && (_desktop || !_canvasOnly))

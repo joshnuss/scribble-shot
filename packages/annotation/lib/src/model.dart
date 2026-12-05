@@ -85,11 +85,13 @@ final class Stroke {
 final class AnnotationReturn {
   final String requestId, status;
   final int? revision;
+  final bool destinationBound;
 
   const AnnotationReturn({
     required this.requestId,
     required this.status,
     this.revision,
+    this.destinationBound = false,
   });
 
   factory AnnotationReturn.fromJson(Map<String, dynamic> json) =>
@@ -97,11 +99,13 @@ final class AnnotationReturn {
         requestId: json['requestId'] as String,
         status: json['status'] as String,
         revision: json['revision'] as int?,
+        destinationBound: json['destinationBound'] as bool? ?? false,
       );
 
   Map<String, dynamic> toJson() => {
     'requestId': requestId,
     'status': status,
+    'destinationBound': destinationBound,
     if (revision != null) 'revision': revision,
   };
 }

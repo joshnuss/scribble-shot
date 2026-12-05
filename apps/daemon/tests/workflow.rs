@@ -126,7 +126,7 @@ async fn assistant_returns_are_private_immutable_and_durable_until_exact_target_
     assert_eq!(summary["returnRequestId"], request_id);
     let id = summary["id"].as_str().unwrap();
     let added = event(&mut tablet, "doc_added").await;
-    assert_eq!(added["document"]["annotationReturn"], json!({"requestId":request_id,"status":"editing"}));
+    assert_eq!(added["document"]["annotationReturn"], json!({"requestId":request_id,"status":"editing","destinationBound":false}));
     assert!(!added.to_string().contains(&claim));
     assert!(!added.to_string().contains("tokenHash"));
     assert_eq!(create().send().await.unwrap().status(), StatusCode::BAD_REQUEST);
@@ -147,6 +147,9 @@ async fn assistant_returns_are_private_immutable_and_durable_until_exact_target_
             StatusCode::OK
         );
     }
+    let bound = event(&mut tablet, "doc_snapshot").await;
+    assert_eq!(bound["document"]["annotationReturn"]["destinationBound"], true);
+    assert!(!bound.to_string().contains("original-thread"));
     assert_eq!(
         owned(reqwest::Method::POST, format!("{base}/bind"))
             .json(&json!({"host":"amp","conversationId":"other-thread"}))
