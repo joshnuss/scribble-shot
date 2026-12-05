@@ -81,7 +81,7 @@ void main() {
         }
       }
       expect(strokes, 2);
-      expect(documents, 3);
+      expect(documents, 4); // Includes the MCP-origin doc_added fixture.
     },
   );
 }

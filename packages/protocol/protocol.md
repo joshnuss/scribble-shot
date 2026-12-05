@@ -28,6 +28,20 @@ which both the Rust and Dart test suites parse.
 | `POST /v1/capture?mode=region\|window\|screen&delay=0&pointer=false` | Local token only. Takes a screenshot and opens it. |
 | `GET /v1/docs/{id}/image` | The original image as PNG. Cacheable by `imageSha256`. |
 | `GET /v1/docs/{id}/export.png` | The flattened annotated image at original resolution. |
+| `GET /v1/docs/{id}/delivery?deviceId=…&waitMs=10000` | Local token only. Waits for a paired device's `doc_opened` acknowledgement; see delivery status below. |
+
+`POST /v1/docs` and `POST /v1/capture` accept optional `origin=mcp`. This adds `origin: "mcp"` to the live `doc_added` event only; the HTTP creation response remains the same document summary. Requests without an origin keep the existing event shape. Neither endpoint launches a desktop editor; capture may run an interactive screenshot picker. Origin is an arrival hint, not an authentication claim or persisted document property.
+
+### Tablet delivery status
+
+The companion first obtains the HTTP 201 creation response, retaining its document ID, then reads delivery status. Creation never waits for a tablet and does not require a desktop editor or connected tablet. The delivery endpoint returns `status` and, when a device is selected, `deviceId`:
+
+- `opened`: that paired device sent `doc_opened` for this document. A socket connection, image HTTP request, or desktop-local-token acknowledgement alone is not sufficient.
+- `offline`: the selected paired device has no connected WebSocket and no recorded acknowledgement. With no paired devices, returns `reason: "no_paired_device"` instead of a device ID.
+- `timeout`: the selected device is connected, but no matching acknowledgement arrived before the deadline.
+- `unknown`: delivery cannot be determined, including an untracked/closed document or lost receipt state after daemon restart. An unrecognized `deviceId` returns `reason: "unknown_device"`; omitting it with multiple paired devices returns `reason: "multiple_paired_devices"`.
+
+`deviceId` is optional only when exactly one device is paired; connected peers are not used to guess the intended tablet. The selector scopes delivery confirmation, not document visibility: existing broadcast synchronization still sends the document to all clients. Identity comes from the paired device's bearer token, not client-provided `hello` labels. Local-token peers cannot acknowledge tablet delivery. `waitMs` defaults to 10,000 and is capped at 30,000; zero performs an immediate check. A disconnect wakes the waiter. Receipt state is transient, duplicate acknowledgements are harmless, and a late acknowledgement can be checked again without creating another document. `opened` records that the image was opened, not that it is still on screen or that a human viewed it.
 
 ## Identifiers
 
@@ -79,6 +93,7 @@ A summary plus `strokes` (visible strokes only, any order), `canUndo`, and `canR
 | `cursor` | `docId` (or `null` to hide), `x`, `y`, `hover` | Transient. |
 | `copy_to_clipboard` | `docId`, `requestId` | Renders the export and puts it on the desktop clipboard. |
 | `sync` | `docId` | Requests a fresh `doc_snapshot`, for example after a revision gap. |
+| `doc_opened` | `docId` | Paired tablet acknowledgement, sent only after selecting the document and decoding/rendering its image while foreground. Not sent merely on metadata receipt. No `opId`, response, history change, or rebroadcast. |
 
 Every op (`add_stroke`, `erase`, `undo`, `redo`, `close_doc`) carries a client-generated `opId`. The daemon
 remembers applied op IDs per document; a repeated `opId` is acknowledged with an `ack` and not applied again.
@@ -89,7 +104,7 @@ That makes resending after a reconnect safe.
 | `type` | Fields | Notes |
 |---|---|---|
 | `welcome` | `protocol`, `serverId`, `clientId`, `documents` (array of snapshots) | Reply to `hello`. |
-| `doc_added` | `document` (snapshot) | A new session was opened on the desktop. |
+| `doc_added` | `document` (snapshot), optional `origin` | A new session was created in the daemon. `origin: "mcp"` identifies a live MCP arrival; absent for ordinary opens/imports/captures. |
 | `doc_closed` | `docId` | |
 | `applied` | `docId`, `revision`, `opId`, `clientId`, `add` (strokes), `remove` (stroke IDs), `canUndo`, `canRedo` | Broadcast to every client, the sender included, for each op that changed the document. |
 | `ack` | `docId`, `opId`, `revision` | Sent only to the sender, for ops that changed nothing (duplicates, no-op erase, empty undo) and for `close_doc`. |
@@ -111,6 +126,7 @@ That makes resending after a reconnect safe.
    `stroke_preview_cancel` or `peer_left` arrives, or when no update arrives for 5 s. Hide cursors after 2 s
    without updates.
 6. Persist the pending queue so strokes drawn offline survive an app restart.
+7. On Android, a live `doc_added` with `origin: "mcp"` selects that document without clearing any other document's strokes, undo history, or pending edits. Ordinary arrivals retain existing selection behavior. Do not replay the focus hint from `welcome` or `doc_snapshot`; those messages have no origin metadata. After the selected image has decoded and rendered while foreground, send `{"type":"doc_opened","docId":"…"}` on the paired connection. Background notification, metadata receipt, or download alone must not send this acknowledgement.
 
 ## Stroke geometry
 

@@ -71,14 +71,26 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   StreamSubscription<Map<String, dynamic>>? _events;
   final _images = <String, Future<Uint8List>>{};
   final _closedTabs = <String>{};
+  final _mcpDeliveries = <String>{};
   final _address = TextEditingController(text: 'http://');
   final _code = TextEditingController();
   final _preferences = EditorPreferences();
+  final _brushMenus = {
+    for (final tool in [
+      EditorTool.pen,
+      EditorTool.marker,
+      EditorTool.highlighter,
+    ])
+      tool: MenuController(),
+  };
+  Timer? _brushTimer;
+  bool _adjustingBrush = false;
   String? _startupError, _active, _requestedDocument, _pendingCapture;
   String? _copyRequest, _copyDocument, _copyError;
   Timer? _copyTimer;
   bool _copyPending = false, _copied = false;
   bool _loading = true, _busy = false, _capture = true, _background = false;
+  bool _resumeConnection = false;
   bool _notifications = false, _canvasOnly = false, _includePointer = false;
   String _mode = 'screen', _color = '#e95656ff';
   int _delay = 0;
@@ -132,6 +144,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       }
       _images.removeWhere((id, _) => !docs.containsKey(id));
       _closedTabs.removeWhere((id) => !docs.containsKey(id));
+      _mcpDeliveries.removeWhere((id) => !docs.containsKey(id));
       if (docs.containsKey(_requestedDocument)) {
         _closedTabs.remove(_requestedDocument);
         _active = _requestedDocument;
@@ -167,7 +180,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             ),
           );
         }
-        if (_active == null || _capture) {
+        if (event['origin'] == 'mcp') {
+          // MCP delivery must not open or raise the desktop editor.
+          if (!_desktop) {
+            _mcpDeliveries.add(doc['id'] as String);
+            _openDocument(doc['id'] as String);
+          }
+        } else if (_active == null || _capture) {
           _active = doc['id'] as String;
           _showEditor();
         }
@@ -190,7 +209,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     _active = client.documents.keys.firstOrNull;
     if (_active != null && !_desktop) _showEditor();
     // connect() keeps retrying after its first failure; cached sessions remain editable.
-    unawaited(_run(client.connect));
+    // Actionable failures arrive through client_error; transport retries only
+    // update connection state. Do not also queue the thrown error as a snackbar.
+    unawaited(client.connect().catchError((Object _) {}));
   }
 
   void _launchCapture(String? mode) {
@@ -251,7 +272,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached;
+    if (_background) _resumeConnection = true;
     if (state == AppLifecycleState.resumed) {
+      if (_resumeConnection) {
+        _resumeConnection = false;
+        unawaited(_client?.resume().catchError((Object _) {}));
+      }
       unawaited(
         _run(() async {
           final enabled = await AndroidBridge.isEnabled();
@@ -267,6 +293,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     AndroidBridge.onDocumentOpened(null);
     DesktopBridge.onLaunch(null);
     _copyTimer?.cancel();
+    _brushTimer?.cancel();
     unawaited(_changes?.cancel());
     unawaited(_events?.cancel());
     unawaited(_client?.dispose());
@@ -627,8 +654,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final status = client.connected
         ? 'Connected'
         : client.state == annotation.ConnectionState.connecting
-        ? 'Connecting…'
-        : 'Offline';
+        ? 'Reconnecting…'
+        : 'Disconnected';
     return Tooltip(
       message:
           client.lastError ??
@@ -1110,13 +1137,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 children: [
                   Expanded(
                     child: Text(
-                      'Offline — strokes stay on this device until reconnect. ${client.lastError ?? ''}',
+                      '${client.state == annotation.ConnectionState.connecting ? 'Reconnecting…' : 'Disconnected'} — edits are saved on this device. ${client.lastError ?? ''}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   TextButton(
-                    onPressed: () => _run(client.connect),
+                    onPressed: () => client.connect().catchError((Object _) {}),
                     child: const Text('Reconnect'),
                   ),
                 ],
@@ -1179,6 +1206,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       key: ValueKey(doc.id),
                       document: doc,
                       image: snapshot.data!,
+                      onImageReady: () {
+                        if (!_desktop &&
+                            !_background &&
+                            _active == doc.id &&
+                            client.connected &&
+                            _mcpDeliveries.remove(doc.id)) {
+                          client.documentOpened(doc.id);
+                        }
+                      },
                       strokes: client.visibleStrokes(doc.id),
                       tool: _tool,
                       color: _color,
@@ -1259,96 +1295,117 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   Future<void> _pickColor() async {
-    final color = await showEditorColorPicker(
+    await showEditorColorPicker(
       context,
       current: _color,
       recent: _preferences.recent,
+      onChanged: _selectColor,
     );
-    if (color != null && mounted) _selectColor(color);
   }
 
-  Future<void> _toolSettings(EditorTool tool) async {
-    if (!_preferences.widths.containsKey(tool)) return;
+  void _hideBrushAfterIdle() {
+    _brushTimer?.cancel();
+    if (_adjustingBrush) return;
+    _brushTimer = Timer(const Duration(seconds: 2), () {
+      for (final menu in _brushMenus.values) {
+        menu.close();
+      }
+    });
+  }
+
+  void _toolSettings(EditorTool tool) {
     setState(() => _tool = tool);
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          title: Text(
-            '${tool.name[0].toUpperCase()}${tool.name.substring(1)} settings',
-          ),
-          content: SizedBox(
-            width: 320,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+    for (final entry in _brushMenus.entries) {
+      if (entry.key != tool) entry.value.close();
+    }
+    _brushMenus[tool]?.open();
+    _hideBrushAfterIdle();
+  }
+
+  Widget _toolButton(EditorTool tool, IconData icon, String label) {
+    final button = IconButton(
+      tooltip: label,
+      isSelected: _tool == tool,
+      style: IconButton.styleFrom(
+        backgroundColor: _tool == tool ? const Color(0xff63517f) : null,
+      ),
+      onPressed: () => _toolSettings(tool),
+      icon: Icon(icon, size: 22),
+    );
+    final controller = _brushMenus[tool];
+    if (controller == null) return button;
+    return MenuAnchor(
+      controller: controller,
+      consumeOutsideTap: false,
+      style: const MenuStyle(padding: WidgetStatePropertyAll(EdgeInsets.zero)),
+      menuChildren: [
+        Listener(
+          onPointerDown: (_) {
+            _adjustingBrush = true;
+            _brushTimer?.cancel();
+          },
+          onPointerUp: (_) {
+            _adjustingBrush = false;
+            _hideBrushAfterIdle();
+          },
+          onPointerCancel: (_) {
+            _adjustingBrush = false;
+            _hideBrushAfterIdle();
+          },
+          child: SizedBox(
+            key: const ValueKey('brush-thickness'),
+            width: 276,
+            height: 48,
+            child: Row(
               children: [
-                Semantics(
-                  label:
-                      'Stroke preview, ${_preferences.widths[tool]!.round()} pixels',
-                  child: SizedBox(
-                    width: 280,
-                    height: 80,
-                    child: ColoredBox(
-                      color:
-                          Color(
-                                0xff000000 |
-                                    int.parse(
-                                      _color.substring(1, 7),
-                                      radix: 16,
-                                    ),
-                              ).computeLuminance() <
-                              .15
-                          ? const Color(0xffdddddd)
-                          : const Color(0xff303030),
-                      child: CustomPaint(
-                        painter: StrokePainter(
-                          strokes: [
-                            annotation.Stroke(
-                              id: 'preview',
-                              tool: annotation.Brush.values.byName(tool.name),
-                              color: _color,
-                              width: _preferences.widths[tool]!,
-                              points: const [
-                                annotation.Sample(20, 48, .3),
-                                annotation.Sample(80, 25, .6),
-                                annotation.Sample(160, 52, 1),
-                                annotation.Sample(260, 32, 1),
-                              ],
-                            ),
+                const SizedBox(width: 10),
+                SizedBox(
+                  width: 64,
+                  height: 40,
+                  child: CustomPaint(
+                    painter: StrokePainter(
+                      strokes: [
+                        annotation.Stroke(
+                          id: 'preview',
+                          tool: annotation.Brush.values.byName(tool.name),
+                          color: _color,
+                          width: _preferences.widths[tool]!,
+                          points: const [
+                            annotation.Sample(16, 23, .4),
+                            annotation.Sample(30, 17, .7),
+                            annotation.Sample(46, 20, 1),
                           ],
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
-                Text('Thickness · ${_preferences.widths[tool]!.round()} px'),
-                Semantics(
-                  label: 'Thickness',
+                Expanded(
                   child: Slider(
+                    semanticFormatterCallback: (value) =>
+                        '${value.round()} pixels',
                     value: _preferences.widths[tool]!,
                     min: 1,
                     max: 32,
                     divisions: 31,
-                    label: '${_preferences.widths[tool]!.round()} px',
                     onChanged: (value) {
                       setState(() => _preferences.widths[tool] = value);
-                      update(() {});
+                      _hideBrushAfterIdle();
+                      unawaited(_run(_preferences.save));
                     },
                   ),
+                ),
+                SizedBox(
+                  width: 42,
+                  child: Text('${_preferences.widths[tool]!.round()} px'),
                 ),
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Done'),
-            ),
-          ],
         ),
-      ),
+      ],
+      child: button,
     );
-    await _run(_preferences.save);
   }
 
   Widget _toolbar() {
@@ -1384,26 +1441,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           'Pan and zoom',
                         ),
                       ])
-                        Tooltip(
-                          message: entry.$3,
-                          triggerMode: TooltipTriggerMode.manual,
-                          child: GestureDetector(
-                            onLongPress:
-                                _preferences.widths.containsKey(entry.$1)
-                                ? () => _toolSettings(entry.$1)
-                                : null,
-                            child: IconButton(
-                              isSelected: _tool == entry.$1,
-                              style: IconButton.styleFrom(
-                                backgroundColor: _tool == entry.$1
-                                    ? const Color(0xff63517f)
-                                    : null,
-                              ),
-                              onPressed: () => setState(() => _tool = entry.$1),
-                              icon: Icon(entry.$2, size: 22),
-                            ),
-                          ),
-                        ),
+                        _toolButton(entry.$1, entry.$2, entry.$3),
                       IconButton(
                         tooltip: 'Tool settings',
                         onPressed: _preferences.widths.containsKey(_tool)

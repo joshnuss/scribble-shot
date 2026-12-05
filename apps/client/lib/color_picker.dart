@@ -1,15 +1,22 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
-/// Chooses an opaque editor color, returning lowercase #rrggbbff on Apply.
-/// Cancel, back, and dismissal return null. [recent] retains caller order;
-/// this dialog neither tracks usage nor updates the caller's history.
-Future<String?> showEditorColorPicker(
+/// Edits the active color immediately, emitting lowercase opaque #rrggbbff.
+/// Closing, back, and dismissal keep the last selection; opening emits nothing.
+/// [recent] retains caller order; this dialog does not update caller history.
+Future<void> showEditorColorPicker(
   BuildContext context, {
   required String current,
   required List<String> recent,
-}) => showDialog<String>(
+  required ValueChanged<String> onChanged,
+}) => showDialog<void>(
   context: context,
-  builder: (_) => _EditorColorPicker(current: current, recent: recent),
+  builder: (_) => _EditorColorPicker(
+    current: current,
+    recent: recent,
+    onChanged: onChanged,
+  ),
 );
 
 Color? _parseColor(String input) {
@@ -24,10 +31,15 @@ String _rgbHex(Color color) =>
     '#${(color.toARGB32() & 0xffffff).toRadixString(16).padLeft(6, '0')}';
 
 class _EditorColorPicker extends StatefulWidget {
-  const _EditorColorPicker({required this.current, required this.recent});
+  const _EditorColorPicker({
+    required this.current,
+    required this.recent,
+    required this.onChanged,
+  });
 
   final String current;
   final List<String> recent;
+  final ValueChanged<String> onChanged;
 
   @override
   State<_EditorColorPicker> createState() => _EditorColorPickerState();
@@ -84,6 +96,9 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
   late final TextEditingController _hex;
   late final List<Color> _recent;
   bool _invalidHex = false;
+  bool _advanced = false;
+  bool _wheelActive = false;
+  Offset? _wheelPosition;
 
   @override
   void initState() {
@@ -112,6 +127,7 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
       _invalidHex = false;
       _hex.text = _rgbHex(color);
     });
+    widget.onChanged('${_rgbHex(_color)}ff');
   }
 
   void _adjust(HSVColor hsv) {
@@ -123,6 +139,7 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
       _invalidHex = false;
       _hex.text = _rgbHex(_color);
     });
+    widget.onChanged('${_rgbHex(_color)}ff');
   }
 
   Widget _swatch(Color color, String section) {
@@ -180,7 +197,7 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
       Text('Recent colors', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 8),
       if (_recent.isEmpty)
-        const Text('Colors you apply will appear here.')
+        const Text('Colors you use will appear here next time.')
       else
         Wrap(children: [for (final color in _recent) _swatch(color, 'Recent')]),
     ],
@@ -214,11 +231,73 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
     children: [
       Text('Custom color', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 8),
+      Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 300),
+          child: AspectRatio(
+            aspectRatio: 1,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final center = Offset(
+                  constraints.maxWidth / 2,
+                  constraints.maxHeight / 2,
+                );
+                final radius = constraints.maxWidth / 2 - 12;
+                void select(Offset position, {bool starting = false}) {
+                  final delta = position - center;
+                  if (starting) {
+                    _wheelActive = delta.distance <= radius;
+                    _wheelPosition = null;
+                  }
+                  // Pan start may repeat down; emit once, then on each move.
+                  if (!_wheelActive || _wheelPosition == position) return;
+                  _wheelPosition = position;
+                  final hue = delta.distance == 0
+                      ? _hsv.hue
+                      : (math.atan2(delta.dy, delta.dx) * 180 / math.pi + 360) %
+                            360;
+                  _adjust(
+                    _hsv
+                        .withHue(hue)
+                        .withSaturation((delta.distance / radius).clamp(0, 1)),
+                  );
+                }
+
+                return Semantics(
+                  label: 'Color wheel',
+                  value:
+                      'Hue ${_hsv.hue.round()} degrees, saturation ${(_hsv.saturation * 100).round()} percent',
+                  hint: 'Drag to choose hue and saturation. Advanced has accessible sliders.',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanDown: (details) =>
+                        select(details.localPosition, starting: true),
+                    onPanStart: (details) => select(details.localPosition),
+                    onPanUpdate: (details) => select(details.localPosition),
+                    child: CustomPaint(painter: _ColorWheelPainter(_hsv)),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 8),
+      const Text('Brightness'),
+      Semantics(
+        label: 'Wheel brightness',
+        child: Slider(
+          value: _hsv.value,
+          semanticFormatterCallback: (value) => '${(value * 100).round()}%',
+          onChanged: (value) => _adjust(_hsv.withValue(value)),
+        ),
+      ),
       Semantics(
         label: 'Selected color ${_rgbHex(_color)}',
         child: Container(
           width: double.infinity,
-          height: 64,
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.all(8),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: _color,
@@ -236,45 +315,55 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
           ),
         ),
       ),
-      const SizedBox(height: 16),
-      _slider('Hue', _hsv.hue, 360, '°', (v) => _adjust(_hsv.withHue(v))),
-      _slider(
-        'Saturation',
-        _hsv.saturation * 100,
-        100,
-        '%',
-        (v) => _adjust(_hsv.withSaturation(v / 100)),
-      ),
-      _slider(
-        'Brightness',
-        _hsv.value * 100,
-        100,
-        '%',
-        (v) => _adjust(_hsv.withValue(v / 100)),
-      ),
       const SizedBox(height: 8),
-      TextField(
-        controller: _hex,
-        autocorrect: false,
-        enableSuggestions: false,
-        decoration: InputDecoration(
-          labelText: 'Hex color',
-          hintText: '#rrggbb',
-          helperText: 'RGB hex · always opaque',
-          errorText: _invalidHex ? 'Enter 6 or 8 hex digits.' : null,
-          border: const OutlineInputBorder(),
-        ),
-        onChanged: (text) {
-          final color = _parseColor(text);
-          setState(() {
-            _invalidHex = color == null;
-            if (color != null) {
-              _color = color;
-              _hsv = HSVColor.fromColor(color);
-            }
-          });
-        },
+      TextButton.icon(
+        onPressed: () => setState(() => _advanced = !_advanced),
+        icon: Icon(_advanced ? Icons.expand_less : Icons.expand_more),
+        label: Text(_advanced ? 'Hide advanced' : 'Advanced'),
       ),
+      if (_advanced) ...[
+        _slider('Hue', _hsv.hue, 360, '°', (v) => _adjust(_hsv.withHue(v))),
+        _slider(
+          'Saturation',
+          _hsv.saturation * 100,
+          100,
+          '%',
+          (v) => _adjust(_hsv.withSaturation(v / 100)),
+        ),
+        _slider(
+          'Brightness',
+          _hsv.value * 100,
+          100,
+          '%',
+          (v) => _adjust(_hsv.withValue(v / 100)),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _hex,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: 'Hex color',
+            hintText: '#rrggbb',
+            helperText: 'RGB hex · always opaque',
+            helperMaxLines: 3,
+            errorText: _invalidHex ? 'Enter 6 or 8 hex digits.' : null,
+            errorMaxLines: 3,
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (text) {
+            final color = _parseColor(text);
+            setState(() {
+              _invalidHex = color == null;
+              if (color != null) {
+                _color = color;
+                _hsv = HSVColor.fromColor(color);
+              }
+            });
+            if (color != null) widget.onChanged('${_rgbHex(color)}ff');
+          },
+        ),
+      ],
     ],
   );
 
@@ -297,25 +386,27 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             Flexible(
               child: SingleChildScrollView(
                 child: LayoutBuilder(
-                  builder: (context, constraints) => constraints.maxWidth >= 600
+                  builder: (context, constraints) =>
+                      constraints.maxWidth >= 600 &&
+                          MediaQuery.textScalerOf(context).scale(16) <= 24
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(flex: 6, child: _palette(context)),
-                            const SizedBox(width: 24),
                             Expanded(flex: 5, child: _custom(context)),
+                            const SizedBox(width: 24),
+                            Expanded(flex: 6, child: _palette(context)),
                           ],
                         )
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _palette(context),
-                            const SizedBox(height: 24),
                             _custom(context),
+                            const SizedBox(height: 24),
+                            _palette(context),
                           ],
                         ),
                 ),
@@ -328,13 +419,7 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
               children: [
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: _invalidHex
-                      ? null
-                      : () => Navigator.of(context).pop('${_rgbHex(_color)}ff'),
-                  child: const Text('Apply'),
+                  child: const Text('Close'),
                 ),
               ],
             ),
@@ -343,4 +428,56 @@ class _EditorColorPickerState extends State<_EditorColorPicker> {
       ),
     ),
   );
+}
+
+class _ColorWheelPainter extends CustomPainter {
+  const _ColorWheelPainter(this.hsv);
+
+  final HSVColor hsv;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.shortestSide / 2 - 12;
+    final bounds = Rect.fromCircle(center: center, radius: radius);
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..shader = const SweepGradient(
+          colors: [
+            Color(0xffff0000),
+            Color(0xffffff00),
+            Color(0xff00ff00),
+            Color(0xff00ffff),
+            Color(0xff0000ff),
+            Color(0xffff00ff),
+            Color(0xffff0000),
+          ],
+        ).createShader(bounds),
+    );
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0xffffffff), Color(0x00ffffff)],
+        ).createShader(bounds),
+    );
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()..color = Colors.black.withValues(alpha: 1 - hsv.value),
+    );
+    final angle = hsv.hue * math.pi / 180;
+    final marker =
+        center +
+        Offset(math.cos(angle), math.sin(angle)) * radius * hsv.saturation;
+    canvas.drawCircle(marker, 9, Paint()..color = Colors.black);
+    canvas.drawCircle(marker, 7, Paint()..color = Colors.white);
+    canvas.drawCircle(marker, 5, Paint()..color = hsv.toColor());
+  }
+
+  @override
+  bool shouldRepaint(_ColorWheelPainter oldDelegate) => oldDelegate.hsv != hsv;
 }

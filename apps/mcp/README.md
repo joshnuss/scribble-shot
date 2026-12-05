@@ -2,6 +2,8 @@
 
 A TypeScript **stdio** MCP server for assistants that need to take a desktop screenshot or send an existing image into ScribbleShot for tablet annotation. The Rust desktop daemon remains the only document authority, image decoder, screenshot implementation, and persistence layer. This companion does not start the daemon, maintain another store, contact the tablet directly, fetch image URLs, or provide an HTTP/cloud relay.
 
+Neither tool launches or focuses a desktop editor. Sending an existing image works with a headless daemon; capture requires its graphical session and may show an interactive region/window picker. A connected Android tablet selects the newest live MCP arrival without clearing other edits. Ordinary non-MCP arrivals retain their existing selection behavior.
+
 ## Build and connect
 
 Requires Node.js 22 or newer, npm, and a running ScribbleShot desktop daemon. From the repository root:
@@ -26,7 +28,7 @@ Configure a stdio-capable MCP host with an absolute path to the compiled entry p
 }
 ```
 
-Launch Node directly, not `npm start`: npm can write lifecycle banners to stdout, which is reserved for MCP. The companion writes only protocol messages to stdout; its own diagnostics use stderr. Configure the MCP host's tool-call timeout to at least 130 seconds for interactive capture. The companion's HTTP request deadline is 120 seconds, including capture delay and selection time. Cancellation stops waiting for HTTP, but does not guarantee the daemon has cancelled capture or session creation.
+Launch Node directly, not `npm start`: npm can write lifecycle banners to stdout, which is reserved for MCP. The companion writes only protocol messages to stdout; its own diagnostics use stderr. Configure the MCP host's tool-call timeout to at least 140 seconds for interactive capture. Creation has a 120-second HTTP deadline, including capture delay and selection time; the subsequent delivery read waits up to 10 seconds for a tablet acknowledgement with a 12-second HTTP deadline. Cancellation stops waiting for HTTP, but does not guarantee the daemon has cancelled capture or session creation.
 
 A remote assistant must use a trusted host/bridge that actually launches this companion on the desktop. Its own filesystem paths are not desktop paths. This package exposes no network MCP listener and does not set up such a bridge. Base64 input carries an image across that boundary without fetching a URL; the assistant/host handling those bytes is outside ScribbleShot's local-only daemon boundary.
 
@@ -64,7 +66,7 @@ Example arguments:
 {"imageBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=","title":"Small test image"}
 ```
 
-The companion sends the bytes once to `POST /v1/docs?title=...`, with `Content-Type: application/octet-stream`.
+The companion sends the bytes once to `POST /v1/docs?title=...&origin=mcp`, with `Content-Type: application/octet-stream`.
 
 ### `scribbleshot_capture`
 
@@ -76,22 +78,28 @@ The companion sends the bytes once to `POST /v1/docs?title=...`, with `Content-T
 {"mode":"region","delay":0,"pointer":false}
 ```
 
-The companion sends one `POST /v1/capture?mode=...&delay=...&pointer=...`. Selection can be interactive. A headless daemon, missing capture tools, or cancelled selection returns an error; no alternative capture is automatically attempted by this companion.
+The companion sends one `POST /v1/capture?mode=...&delay=...&pointer=...&origin=mcp`. Selection can be interactive. A headless daemon, missing capture tools, or cancelled selection returns an error; no alternative capture is automatically attempted by this companion.
+
+Both tools accept optional `tabletDeviceId`, the 16-character lowercase hexadecimal device ID returned by pairing (also present in the daemon's `devices.json`). Omit it when exactly one device is paired. If multiple devices are paired, the companion returns unknown delivery unless a device is selected explicitly; it does not guess from whichever socket happens to be connected. This selects whose acknowledgement counts, not who can see the document: existing broadcast synchronization is unchanged.
 
 ### Results and retries
 
-Both tools are non-idempotent and create a new session on every successful call. Success requires HTTP 201 and a valid daemon `DocSummary`. The result has JSON text and matching `structuredContent`:
+Both tools are non-idempotent and create a new session on every successful call. Creation requires HTTP 201 and a valid daemon `DocSummary`. The companion retains that summary before making a separate `GET /v1/docs/{id}/delivery?waitMs=10000` request (with `deviceId` when specified). The result has JSON text and matching `structuredContent`:
 
 ```text
 {
   document: { id, title, width, height, imageSha256, createdAt, updatedAt, revision },
-  tabletDelivery: "unconfirmed"
+  tabletDelivery: "opened" | "offline" | "timeout" | "unknown",
+  tabletDeviceId?: "paired device ID",
+  deliveryReason?: "no_paired_device" | "multiple_paired_devices" | "unknown_device"
 }
 ```
 
-This confirms the daemon created the document, **not** that a tablet received it or displayed a notification. Existing daemon synchronization and Android notification behavior apply. There is no tablet acknowledgment in this API.
+`opened` means the intended paired tablet sent `{"type":"doc_opened","docId":"…"}` after selecting the image and decoding/rendering it while foreground. A connected socket, metadata event, image download, desktop-local-token acknowledgement, or another tablet's acknowledgement is not proof of intended delivery. It does not prove a human saw the image or that it remains on screen.
 
-Operational failures return MCP `isError: true` with a safe explanation. Input schema violations also return SDK tool errors. No session creation is automatically retried. A timeout, cancellation, broken connection, server failure, or malformed success response can occur after the daemon committed a session; inspect the desktop's sessions or run `scribbleshot list` before deciding whether to repeat the request.
+`offline` means the intended device is disconnected (or none is paired), with no recorded receipt. `timeout` means it was connected but did not acknowledge before the deadline. `unknown` covers ambiguous/unknown targets, unavailable receipt state after daemon restart, old daemons without this endpoint, and failed/malformed/cancelled delivery reads. Every outcome after a confirmed creation retains `document.id` and is **not** a creation error: the image remains saved. Do not repeat a create tool to check delivery. The local-authenticated delivery endpoint can be read again for that ID, including after a late acknowledgement. Receipt state is transient and does not change document history.
+
+Creation failures return MCP `isError: true` with a safe explanation. Input schema violations also return SDK tool errors. No session creation is automatically retried. If the initial creation response itself is lost or malformed, the companion may not know the committed document ID; inspect the daemon's sessions with `scribbleshot list` before deciding whether to repeat the request. Later delivery failures do not discard the already-confirmed creation response.
 
 ## Checks
 
@@ -105,9 +113,11 @@ npm --prefix apps/mcp test
 
 `npm test` first compiles strict TypeScript, then runs Node's test runner with the official MCP client over actual child-process stdio. It starts disposable **actual Rust daemons**, bound only to loopback with isolated homes and synthetic test credentials; it never uses the user's daemon data. Set `SCRIBBLESHOT_TEST_DAEMON` to an absolute executable path to test another build. Fixtures live temporarily in the workspace's `.amp/in/orb-backup/` and are removed after each test.
 
-Tests cover tool discovery; local and base64 imports; persisted daemon documents and image retrieval; base64 size boundaries; malformed arguments, images, configuration and tokens; XDG/HOME discovery and port override; headless capture errors and exact capture query routing; proxy bypass; unreachable daemon; redirect refusal; safe error output; and no retry after a proxy loses the response **after the real daemon has created a document**. Fault-injection HTTP proxies are test-only. Stdout protocol parsing and credential checks run across tool results and process diagnostics.
+Tests cover tool discovery; local and base64 imports; persisted daemon documents and image retrieval; base64 size boundaries; malformed arguments, images, configuration and tokens; XDG/HOME discovery and port override; headless capture errors and exact capture query routing; proxy bypass; unreachable daemon; redirect refusal; safe error output; and no retry after a proxy loses the response **after the real daemon has created a document**. Paired WebSocket clients cover matching acknowledgements, a forged desktop hello, wrong-document acknowledgements, bounded timeout, disconnect, late receipt, multiple devices and explicit targeting. A fake screenshot executable exercises successful capture through the real daemon with no desktop editor. Delivery HTTP faults verify that IDs survive and credentials do not escape. Fault-injection HTTP proxies and screenshot executables are test-only. Stdout protocol parsing and credential checks run across tool results and process diagnostics.
 
 These tests validate daemon integration and capture command/error routing, **not successful graphical capture**, physical tablet delivery, Android background notifications, stylus behavior, or assistant UI configuration. Those require the user's desktop session, tablet, and MCP host. No model-behavior evaluation of the tool descriptions is claimed.
+
+After updating: run `cargo build -p scribbleshot`, restart the daemon using the rebuilt binary, run `npm --prefix apps/mcp ci && npm --prefix apps/mcp run build`, and restart/reconnect the MCP host so it reloads the tool schemas. Rebuild/install the Android client with the foreground `doc_opened` acknowledgement support; older connected clients report `timeout`, not false delivery success.
 
 ## SDK source/API verification
 

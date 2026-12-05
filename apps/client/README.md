@@ -39,19 +39,25 @@ After a Flutter Android build, run the native lifecycle/notification tests from 
   `scribbleshot screenshot screen|window|selection` on the **UI executable** captures and opens the
   editor; use its absolute path in desktop keyboard shortcuts. Capture hides the window temporarily.
   Helpers depend on the desktop environment. Automatic global-key registration, Open With/drop,
-  and editor auto-launch from the separate daemon CLI/MCP remain unfinished.
+  and editor auto-launch from the separate daemon CLI remain unfinished. MCP deliberately stays
+  desktop-editor-free; only an interactive region/window picker may appear.
 - Pen, marker, highlighter, whole-stroke eraser, pan/zoom, fit, shared undo/redo, transient previews,
-  and PNG export use the shared annotation package. Single-tap selects a tool; long-press or the
-  settings icon opens per-brush thickness/preview. Both finger and pen draw automatically, with
+  and PNG export use the shared annotation package. Each brush tap selects it and opens a slim
+  anchored thickness slider with live preview. Changes apply immediately; it hides after two seconds
+  idle, never during a drag. Trackpad pan/pinch and Ctrl-scroll zoom work with drawing tools selected.
+  Both finger and pen draw automatically, with
   pen priority and a 500 ms touch suppression interval. Physical palm rejection remains unverified.
-- Quick colors rank by local stroke usage; the full picker has separate recents, presets, HSV, and
-  hex. Preferences persist locally. Tablet controls collapse together with an obvious restore button.
+- Quick colors rank by local stroke usage; the full picker emphasizes a color wheel with presets
+  and recents. Selection is immediate; numeric HSV and hex live under Advanced. Preferences persist
+  locally. Tablet controls collapse together with an obvious restore button.
 - Android pairing persists its credential in secure storage. HTTP is intended only over the encrypted
   Tailscale network or a disposable local test connection, never a public unencrypted network.
 - Android background connection is explicitly enabled from the session menu. One application-owned
   Flutter engine owns the connection; the native foreground service does not add another socket.
   Notifications are posted only when the app is backgrounded. Tapping selects the document without
-  incoming documents interrupting the current tab.
+  ordinary incoming documents interrupting the current tab. Live MCP arrivals select the newest image;
+  only foreground rendering sends the paired-device delivery acknowledgement. Resume replaces stale
+  sockets automatically, preserves queued edits, and reports transient loss without repeated snackbars.
 - The service has a persistent Stop notification and uses `START_NOT_STICKY`: after process death or
   force-stop, reopen the app and enable it again. This is not FCM push and does not guarantee delivery
   during screen-off, Doze, or Tailscale disconnection. There is no reconnect notification catch-up yet.

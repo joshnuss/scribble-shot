@@ -1,7 +1,7 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:scribbleshot_annotation/annotation.dart' as annotation;
 
@@ -23,6 +23,7 @@ class AnnotationCanvas extends StatefulWidget {
     required this.onCancelPreview,
     required this.onCursor,
     required this.onError,
+    this.onImageReady,
     this.previews = const [],
     this.cursors = const [],
   });
@@ -40,6 +41,7 @@ class AnnotationCanvas extends StatefulWidget {
   final void Function(String) onCancelPreview;
   final void Function(Offset?) onCursor;
   final void Function(Object) onError;
+  final VoidCallback? onImageReady;
 
   @override
   State<AnnotationCanvas> createState() => _AnnotationCanvasState();
@@ -47,6 +49,7 @@ class AnnotationCanvas extends StatefulWidget {
 
 class _AnnotationCanvasState extends State<AnnotationCanvas> {
   final _transform = TransformationController();
+  ({Matrix4 matrix, Offset focal})? _trackpadStart;
   Size? _viewport;
   int? _pointer;
   PointerDeviceKind? _pointerKind;
@@ -85,6 +88,39 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
 
   Offset _position(PointerEvent event) =>
       _transform.toScene(event.localPosition);
+
+  void _navigate(Matrix4 start, Offset focal, Offset pan, double factor) {
+    final scene = MatrixUtils.transformPoint(Matrix4.inverted(start), focal);
+    final scale = (start.getMaxScaleOnAxis() * factor).clamp(0.02, 16.0);
+    _transform.value = Matrix4.identity()
+      ..translateByDouble(
+        focal.dx + pan.dx - scene.dx * scale,
+        focal.dy + pan.dy - scene.dy * scale,
+        0,
+        1,
+      )
+      ..scaleByDouble(scale, scale, 1, 1);
+  }
+
+  void _scroll(PointerSignalEvent event) {
+    // InteractiveViewer handles navigation in Hand mode. Other tools retain
+    // direct mouse/touch/pen drawing while trackpad signals navigate the view.
+    if (widget.tool == EditorTool.pan || _pointer != null) return;
+    if (event is! PointerScrollEvent && event is! PointerScaleEvent) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (event) {
+      final zoom = HardwareKeyboard.instance.isControlPressed;
+      _navigate(
+        _transform.value,
+        event.localPosition,
+        event is PointerScrollEvent && !zoom ? -event.scrollDelta : Offset.zero,
+        event is PointerScaleEvent
+            ? event.scale
+            : zoom && event is PointerScrollEvent
+            ? math.exp(-event.scrollDelta.dy / 200)
+            : 1,
+      );
+    });
+  }
 
   void _observePen(PointerEvent event) {
     if (event.kind != PointerDeviceKind.stylus &&
@@ -277,6 +313,28 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
                   onPointerMove: _move,
                   onPointerUp: _up,
                   onPointerCancel: _cancel,
+                  onPointerSignal: _scroll,
+                  onPointerPanZoomStart: (event) {
+                    if (widget.tool != EditorTool.pan && _pointer == null) {
+                      _trackpadStart = (
+                        matrix: _transform.value.clone(),
+                        focal: event.localPosition,
+                      );
+                    }
+                  },
+                  onPointerPanZoomUpdate: (event) {
+                    if (_trackpadStart case final start?
+                        when widget.tool != EditorTool.pan &&
+                            _pointer == null) {
+                      _navigate(
+                        start.matrix,
+                        start.focal,
+                        event.localPan,
+                        event.scale,
+                      );
+                    }
+                  },
+                  onPointerPanZoomEnd: (_) => _trackpadStart = null,
                   onPointerHover: (event) {
                     _observePen(event);
                     widget.onCursor(_position(event));
@@ -310,6 +368,15 @@ class _AnnotationCanvasState extends State<AnnotationCanvas> {
                           widget.image,
                           fit: BoxFit.fill,
                           gaplessPlayback: true,
+                          frameBuilder: (context, child, frame, synchronous) {
+                            if (widget.onImageReady != null &&
+                                (synchronous || frame != null)) {
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (mounted) widget.onImageReady?.call();
+                              });
+                            }
+                            return child;
+                          },
                         ),
                       ),
                     ),

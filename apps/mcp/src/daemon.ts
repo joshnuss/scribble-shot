@@ -16,6 +16,17 @@ export const documentSchema = z.object({
   updatedAt: z.string(),
   revision: z.number().int().nonnegative(),
 });
+export const deliverySchema = z.object({
+  status: z.enum(['opened', 'offline', 'timeout', 'unknown']),
+  deviceId: z.string().regex(/^[a-f0-9]{16}$/).optional(),
+  reason: z.enum(['unknown_device', 'no_paired_device', 'multiple_paired_devices']).optional(),
+});
+export const sessionSchema = z.object({
+  document: documentSchema,
+  tabletDelivery: deliverySchema.shape.status,
+  tabletDeviceId: deliverySchema.shape.deviceId,
+  deliveryReason: deliverySchema.shape.reason,
+});
 
 // Only these deliberately authored messages cross the MCP boundary. Never expose
 // filesystem errors, JSON parse errors, HTTP bodies, headers, or exception causes.
@@ -95,15 +106,15 @@ export function base64Image(value: string) {
 
 const uncertain = 'Session creation could not be confirmed. A session may already exist; inspect ScribbleShot before retrying to avoid duplicates.';
 
-export async function createSession(path: string, query: URLSearchParams, bytes: Buffer | undefined, signal: AbortSignal) {
+async function daemonRequest(path: string, method: 'POST' | 'GET', bytes: Buffer | undefined, signal: AbortSignal, timeoutMs = 120_000) {
   const { port, token } = await connection();
   const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
     // node:http goes directly to loopback, ignoring proxy environment variables.
     // One request only: no retry agent and no redirect handling.
     const req = request({
-      hostname: '127.0.0.1', port, method: 'POST', path: `${path}?${query}`,
+      hostname: '127.0.0.1', port, method, path,
       agent: false,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/octet-stream',
@@ -123,6 +134,11 @@ export async function createSession(path: string, query: URLSearchParams, bytes:
     req.on('error', () => reject(new SafeError(`Cannot complete the request to the local daemon. ${uncertain}`)));
     req.end(bytes);
   });
+  return response;
+}
+
+export async function createSession(path: string, query: URLSearchParams, bytes: Buffer | undefined, signal: AbortSignal, tabletDeviceId?: string): Promise<z.infer<typeof sessionSchema>> {
+  const response = await daemonRequest(`${path}?${query}`, 'POST', bytes, signal);
   if (response.status === 401 || response.status === 403) {
     throw new SafeError('The daemon rejected local authentication. Check that the companion and daemon use the same local-token and configuration home.');
   }
@@ -137,9 +153,22 @@ export async function createSession(path: string, query: URLSearchParams, bytes:
     throw new SafeError('The local daemon returned a redirect, which was not followed. Check the configured daemon port.');
   }
   if (response.status !== 201) throw new SafeError(uncertain);
+  let document: z.infer<typeof documentSchema>;
   try {
-    return documentSchema.parse(JSON.parse(response.body));
+    document = documentSchema.parse(JSON.parse(response.body));
   } catch {
     throw new SafeError(uncertain);
+  }
+  // Creation is complete. Delivery failures must retain its ID and never become
+  // a creation error that could encourage an assistant to create a duplicate.
+  try {
+    const deliveryQuery = new URLSearchParams({ waitMs: '10000' });
+    if (tabletDeviceId !== undefined) deliveryQuery.set('deviceId', tabletDeviceId);
+    const response = await daemonRequest(`/v1/docs/${document.id}/delivery?${deliveryQuery}`, 'GET', undefined, signal, 12_000);
+    if (response.status !== 200) throw new Error();
+    const delivery = deliverySchema.parse(JSON.parse(response.body));
+    return { document, tabletDelivery: delivery.status, tabletDeviceId: delivery.deviceId, deliveryReason: delivery.reason };
+  } catch {
+    return { document, tabletDelivery: 'unknown' };
   }
 }

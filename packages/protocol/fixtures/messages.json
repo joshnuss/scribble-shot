@@ -11,11 +11,13 @@
     {"type":"cursor","docId":"d1","x":15.0,"y":25.0,"hover":true},
     {"type":"cursor","docId":null,"x":0.0,"y":0.0,"hover":false},
     {"type":"copy_to_clipboard","docId":"d1","requestId":"copy-1"},
-    {"type":"sync","docId":"d1"}
+    {"type":"sync","docId":"d1"},
+    {"type":"doc_opened","docId":"d2"}
   ],
   "serverToClient": [
     {"type":"welcome","protocol":1,"serverId":"server-1","clientId":"tablet-1","documents":[{"id":"d1","title":"Screenshot","width":1920,"height":1080,"imageSha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","createdAt":"2026-12-04T19:32:00Z","updatedAt":"2026-12-04T19:33:10Z","revision":1,"strokes":[{"id":"s1","seq":1,"tool":"pen","color":"#E53935FF","width":6.0,"points":[[10.0,20.0,0.5],[12.5,21.0,0.6]]}],"canUndo":true,"canRedo":false}]},
     {"type":"doc_added","document":{"id":"d2","title":"Second image","width":600,"height":400,"imageSha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","createdAt":"2026-12-04T19:34:00Z","updatedAt":"2026-12-04T19:34:00Z","revision":0,"strokes":[],"canUndo":false,"canRedo":false}},
+    {"type":"doc_added","origin":"mcp","document":{"id":"d3","title":"MCP image","width":600,"height":400,"imageSha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","createdAt":"2026-12-04T19:35:00Z","updatedAt":"2026-12-04T19:35:00Z","revision":0,"strokes":[],"canUndo":false,"canRedo":false}},
     {"type":"doc_closed","docId":"d2"},
     {"type":"applied","docId":"d1","revision":1,"opId":"o1","clientId":"tablet-1","add":[{"id":"s1","seq":1,"tool":"pen","color":"#E53935FF","width":6.0,"points":[[10.0,20.0,0.5],[12.5,21.0,0.6]]}],"remove":[],"canUndo":true,"canRedo":false},
     {"type":"applied","docId":"d1","revision":2,"opId":"o2","clientId":"desktop-1","add":[],"remove":["s1"],"canUndo":true,"canRedo":false},

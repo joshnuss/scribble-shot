@@ -106,6 +106,10 @@ pub enum ClientMsg {
     Sync {
         doc_id: String,
     },
+    /// Sent only after the client has selected the document and decoded its image.
+    DocOpened {
+        doc_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +123,9 @@ pub enum ServerMsg {
     },
     DocAdded {
         document: DocSnapshot,
+        /// Transient arrival metadata, not part of the persisted document.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
     },
     DocClosed {
         doc_id: String,

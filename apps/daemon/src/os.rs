@@ -137,13 +137,13 @@ pub fn capture(mode: CaptureMode, delay_secs: u64, pointer: bool) -> Result<Vec<
     }
 }
 
-/// Puts a PNG on the desktop clipboard. `wl-copy` and `xclip` fork and keep serving it after we return.
+/// Puts a PNG on the desktop clipboard. X11 ownership lives in the daemon;
+/// `wl-copy` forks and keeps serving Wayland data after we return.
 pub fn clipboard_write_png(png: &[u8]) -> Result<(), String> {
     let argv: &[&str] = match session() {
         Session::Wayland if has("wl-copy") => &["wl-copy", "--type", "image/png"],
-        Session::X11 if has("xclip") => &["xclip", "-selection", "clipboard", "-t", "image/png", "-i"],
+        Session::X11 => return crate::clipboard::write_png(png),
         Session::Wayland => return Err("wl-copy not found (install wl-clipboard)".into()),
-        Session::X11 => return Err("xclip not found".into()),
         Session::None => return Err("no graphical session for the clipboard".into()),
     };
     // The forked helper inherits stdout/stderr, so they must not be pipes we wait on.

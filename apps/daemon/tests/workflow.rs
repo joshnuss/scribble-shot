@@ -104,6 +104,56 @@ fn original_png() -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn mcp_arrival_origin_is_live_only_and_preserves_existing_edits() {
+    let home = TempDir::new().unwrap();
+    let server = Server::start(home.path()).await;
+    let http = Client::new();
+    // No desktop editor is connected or started; the daemon alone delivers to a tablet.
+    let (mut tablet, _) = server.connect("tablet").await;
+    let mut ids = Vec::new();
+    let mut first_snapshot = Value::Null;
+    for origin in [None, Some("mcp"), Some("mcp"), None] {
+        let mut request = http.post(format!("{}/v1/docs", server.base)).bearer_auth(&server.token);
+        if let Some(origin) = origin {
+            request = request.query(&[("origin", origin)]);
+        }
+        let response = request.body(original_png()).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let summary: Value = response.json().await.unwrap();
+        assert!(summary.get("origin").is_none(), "arrival metadata is not a document property");
+        let added = event(&mut tablet, "doc_added").await;
+        assert_eq!(added.get("origin"), origin.map(|value| json!(value)).as_ref());
+        assert_eq!(added["document"]["id"], summary["id"]);
+        assert!(added["document"].get("origin").is_none());
+        assert!(!ids.contains(&summary["id"]), "each arrival creates a distinct document");
+        ids.push(summary["id"].clone());
+        if ids.len() == 1 {
+            send(&mut tablet, json!({"type":"add_stroke","docId":ids[0],"opId":"keep-edit",
+                "stroke":{"id":"keep-stroke","tool":"pen","color":"#FF0000FF","width":6.0,"points":[[7.0,9.0,1.0]]}})).await;
+            event(&mut tablet, "applied").await;
+            send(&mut tablet, json!({"type":"sync","docId":ids[0]})).await;
+            first_snapshot = event(&mut tablet, "doc_snapshot").await["document"].clone();
+        }
+    }
+    send(&mut tablet, json!({"type":"sync","docId":ids[0]})).await;
+    assert_eq!(event(&mut tablet, "doc_snapshot").await["document"], first_snapshot);
+    drop(tablet);
+    drop(server);
+
+    let restarted = Server::start(home.path()).await;
+    let (_, welcome) = restarted.connect("tablet").await;
+    assert!(welcome.get("origin").is_none(), "reconnect must not replay arrival focus hints");
+    let documents = welcome["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 4);
+    assert_eq!(documents.iter().find(|doc| doc["id"] == ids[0]).unwrap(), &first_snapshot);
+    for document in documents {
+        assert!(document.get("origin").is_none());
+        let persisted = std::fs::read_to_string(home.path().join("data/docs").join(document["id"].as_str().unwrap()).join("doc.json")).unwrap();
+        assert!(!persisted.contains("\"origin\""));
+    }
+}
+
+#[tokio::test]
 async fn two_editors_share_history_export_and_reconnect_after_restart() {
     let home = TempDir::new().unwrap();
     let server = Server::start(home.path()).await;

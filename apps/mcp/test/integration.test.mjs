@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import WebSocket from 'ws';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const entry = join(root, 'apps/mcp/dist/index.js');
@@ -24,7 +25,7 @@ async function listen(server) {
   return server.address().port;
 }
 
-async function fixture(t) {
+async function fixture(t, { fakeCapture = false } = {}) {
   const scratch = join(dirname(root), '.amp/in/orb-backup');
   await mkdir(scratch, { recursive: true });
   const home = await mkdtemp(join(scratch, 'mcp-test-'));
@@ -44,6 +45,16 @@ async function fixture(t) {
   delete env.DISPLAY;
   delete env.WAYLAND_DISPLAY;
   delete env.SCRIBBLESHOT_MCP_PORT;
+  if (fakeCapture) {
+    const bin = join(home, 'bin');
+    await mkdir(bin);
+    // Exercise the real daemon capture path without a real display or editor.
+    await writeFile(join(bin, 'spectacle'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$SCRIBBLESHOT_HOME/capture-argv"\n/bin/cp "$SCRIBBLESHOT_TEST_IMAGE" "$5"\n', { mode: 0o700 });
+    env.PATH = bin;
+    env.DISPLAY = ':test-only';
+    env.TMPDIR = home;
+    env.SCRIBBLESHOT_TEST_IMAGE = image;
+  }
   const daemon = spawn(binary, ['serve', '--listen', '127.0.0.1'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let daemonLog = '';
   let spawnError;
@@ -105,6 +116,30 @@ function failure(result, pattern) {
   assert.match(result.content.map((block) => block.text ?? '').join('\n'), pattern);
 }
 
+async function pairDevice(f) {
+  const codeResponse = await fetch(`${f.base}/v1/pairing-codes`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(codeResponse.status, 200);
+  const { code } = await codeResponse.json();
+  const response = await fetch(`${f.base}/v1/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, deviceName: 'Test tablet' }) });
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+async function peer(t, f, credential, onDocument) {
+  const socket = new WebSocket(`ws://127.0.0.1:${f.port}/v1/ws`, { headers: { Authorization: `Bearer ${credential}` } });
+  const errors = [];
+  socket.on('message', (data) => {
+    const message = JSON.parse(data);
+    if (message.type === 'doc_added') Promise.resolve(onDocument(message, socket)).catch((error) => errors.push(error));
+  });
+  t.after(() => { socket.terminate(); assert.deepEqual(errors, []); });
+  await once(socket, 'open');
+  const welcome = once(socket, 'message');
+  socket.send(JSON.stringify({ type: 'hello', protocol: 1, clientId: `peer-${Math.random().toString(16).slice(2)}`, deviceName: 'Android tablet' }));
+  assert.equal(JSON.parse((await welcome)[0]).type, 'welcome');
+  return socket;
+}
+
 test('real MCP stdio client imports file and base64 into the actual daemon store', async (t) => {
   const f = await fixture(t);
   const c = await companion(t, { ...f.env, HTTP_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NODE_USE_ENV_PROXY: '1' });
@@ -120,7 +155,8 @@ test('real MCP stdio client imports file and base64 into the actual daemon store
   assert.equal(local.structuredContent.document.title, 'tiny image.png');
   assert.equal(local.structuredContent.document.width, 1);
   assert.equal(local.structuredContent.document.height, 1);
-  assert.equal(local.structuredContent.tabletDelivery, 'unconfirmed');
+  assert.equal(local.structuredContent.tabletDelivery, 'offline');
+  assert.equal(local.structuredContent.deliveryReason, 'no_paired_device');
   assert.deepEqual(JSON.parse(local.content[0].text), local.structuredContent);
   const remote = await c.call('scribbleshot_send_image', { imageBase64: png.toString('base64'), title: 'Remote image & tablet' });
   assert.notEqual(remote.isError, true, JSON.stringify(remote));
@@ -266,13 +302,16 @@ test('base64 size boundary traverses stdio and rejects over-limit input without 
   assert.equal((await f.docs()).length, 1);
 });
 
-test('capture arguments and defaults reach the real daemon; unreachable port is safely reported', async (t) => {
+test('MCP origin and capture arguments reach the real daemon; unreachable port is safely reported', async (t) => {
   const f = await fixture(t);
   const routes = [];
   const proxy = createServer(async (req, res) => {
     routes.push({ method: req.method, url: req.url });
-    req.resume();
-    const upstream = await fetch(`${f.base}${req.url}`, { method: req.method, headers: { Authorization: req.headers.authorization } });
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const upstream = await fetch(`${f.base}${req.url}`, {
+      method: req.method, headers: { Authorization: req.headers.authorization }, body: req.method === 'GET' ? undefined : Buffer.concat(chunks),
+    });
     res.writeHead(upstream.status);
     res.end(await upstream.text());
   });
@@ -281,11 +320,135 @@ test('capture arguments and defaults reach the real daemon; unreachable port is 
   const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port) });
   failure(await c.call('scribbleshot_capture', { mode: 'screen' }), /graphical session/);
   failure(await c.call('scribbleshot_capture', { mode: 'region', delay: 60, pointer: true }), /graphical session/);
+  const local = await c.call('scribbleshot_send_image', { path: f.image });
+  const remote = await c.call('scribbleshot_send_image', { imageBase64: png.toString('base64') });
+  assert.notEqual(local.isError, true, JSON.stringify(local));
+  assert.notEqual(remote.isError, true, JSON.stringify(remote));
   assert.deepEqual(routes, [
-    { method: 'POST', url: '/v1/capture?mode=screen&delay=0&pointer=false' },
-    { method: 'POST', url: '/v1/capture?mode=region&delay=60&pointer=true' },
+    { method: 'POST', url: '/v1/capture?mode=screen&delay=0&pointer=false&origin=mcp' },
+    { method: 'POST', url: '/v1/capture?mode=region&delay=60&pointer=true&origin=mcp' },
+    { method: 'POST', url: '/v1/docs?title=tiny+image.png&origin=mcp' },
+    { method: 'GET', url: `/v1/docs/${local.structuredContent.document.id}/delivery?waitMs=10000` },
+    { method: 'POST', url: '/v1/docs?title=Image&origin=mcp' },
+    { method: 'GET', url: `/v1/docs/${remote.structuredContent.document.id}/delivery?waitMs=10000` },
   ]);
   await new Promise((resolve) => proxy.close(resolve));
   failure(await c.call('scribbleshot_send_image', { path: f.image }), /Cannot complete.*may already exist/);
-  assert.deepEqual(await f.docs(), []);
+  assert.equal((await f.docs()).length, 2, 'only the two successful imports created documents');
+});
+
+test('both MCP tools report opened only after the paired tablet acknowledges the delivered image', async (t) => {
+  const f = await fixture(t, { fakeCapture: true });
+  const paired = await pairDevice(f);
+  const arrived = [];
+  await peer(t, f, paired.token, async (message, socket) => {
+    assert.equal(message.origin, 'mcp');
+    const response = await fetch(`${f.base}/v1/docs/${message.document.id}/image`, { headers: { Authorization: `Bearer ${paired.token}` } });
+    assert.equal(response.status, 200);
+    assert.ok((await response.arrayBuffer()).byteLength > 0);
+    arrived.push(message.document.id);
+    socket.send(JSON.stringify({ type: 'doc_opened', docId: message.document.id }));
+  });
+  const c = await companion(t, f.env);
+  for (const [tool, args] of [
+    ['scribbleshot_send_image', { path: f.image }],
+    ['scribbleshot_send_image', { imageBase64: png.toString('base64') }],
+    ['scribbleshot_capture', { mode: 'screen' }],
+    ['scribbleshot_capture', { mode: 'region', pointer: true }],
+  ]) {
+    const result = await c.call(tool, args);
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    assert.equal(result.structuredContent.tabletDelivery, 'opened');
+    assert.equal(result.structuredContent.tabletDeviceId, paired.deviceId);
+    assert.equal(arrived.at(-1), result.structuredContent.document.id);
+  }
+  assert.equal((await f.docs()).length, 4);
+  assert.match(await readFile(join(f.home, 'capture-argv'), 'utf8'), /-b\n-n\n-r\n-o\n[^\n]+\n-p\n/);
+});
+
+test('desktop acknowledgements are ignored; connected tablet without the matching acknowledgement times out', async (t) => {
+  const f = await fixture(t);
+  const paired = await pairDevice(f);
+  // A forged hello label and a local-token acknowledgement cannot stand in for a paired tablet.
+  await peer(t, f, token, (message, socket) => socket.send(JSON.stringify({ type: 'doc_opened', docId: message.document.id })));
+  const c = await companion(t, f.env);
+  const offline = await c.call('scribbleshot_send_image', { path: f.image });
+  assert.equal(offline.structuredContent.tabletDelivery, 'offline');
+  const tablet = await peer(t, f, paired.token, (_message, socket) => socket.send(JSON.stringify({ type: 'doc_opened', docId: 'wrong-document' })));
+  const start = Date.now();
+  const result = await c.call('scribbleshot_send_image', { path: f.image });
+  assert.notEqual(result.isError, true);
+  assert.equal(result.structuredContent.tabletDelivery, 'timeout');
+  assert.ok(Date.now() - start >= 9_500, 'waits for the bounded acknowledgement deadline');
+  assert.ok(Date.now() - start < 15_000, 'does not wait indefinitely');
+  const id = result.structuredContent.document.id;
+  tablet.send(JSON.stringify({ type: 'doc_opened', docId: id }));
+  const late = await fetch(`${f.base}/v1/docs/${id}/delivery`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal((await late.json()).status, 'opened', 'late receipt can be checked without another create');
+  assert.equal((await f.docs()).length, 2);
+});
+
+test('multiple paired devices require a target and acknowledgements from other devices do not count', async (t) => {
+  const f = await fixture(t);
+  const first = await pairDevice(f);
+  const second = await pairDevice(f);
+  await peer(t, f, first.token, (message, socket) => socket.send(JSON.stringify({ type: 'doc_opened', docId: message.document.id })));
+  const c = await companion(t, f.env);
+  const ambiguous = await c.call('scribbleshot_send_image', { path: f.image });
+  assert.equal(ambiguous.structuredContent.tabletDelivery, 'unknown');
+  assert.equal(ambiguous.structuredContent.deliveryReason, 'multiple_paired_devices');
+  const offline = await c.call('scribbleshot_send_image', { path: f.image, tabletDeviceId: second.deviceId });
+  assert.equal(offline.structuredContent.tabletDelivery, 'offline');
+  assert.equal(offline.structuredContent.tabletDeviceId, second.deviceId);
+  const opened = await c.call('scribbleshot_send_image', { path: f.image, tabletDeviceId: first.deviceId });
+  assert.equal(opened.structuredContent.tabletDelivery, 'opened');
+  assert.equal(opened.structuredContent.tabletDeviceId, first.deviceId);
+  const unknown = await c.call('scribbleshot_send_image', { path: f.image, tabletDeviceId: '0000000000000000' });
+  assert.equal(unknown.structuredContent.tabletDelivery, 'unknown');
+  assert.equal(unknown.structuredContent.deliveryReason, 'unknown_device');
+  assert.equal((await f.docs()).length, 4);
+});
+
+test('tablet disconnect during delivery reports offline and retains the created document', async (t) => {
+  const f = await fixture(t);
+  const paired = await pairDevice(f);
+  await peer(t, f, paired.token, (_message, socket) => socket.close());
+  const c = await companion(t, f.env);
+  const result = await c.call('scribbleshot_send_image', { path: f.image });
+  assert.notEqual(result.isError, true);
+  assert.equal(result.structuredContent.tabletDelivery, 'offline');
+  assert.equal((await f.docs())[0].id, result.structuredContent.document.id);
+});
+
+test('delivery HTTP failures and invalid responses retain creation IDs and never disclose credentials', async (t) => {
+  const f = await fixture(t);
+  let behavior = 'disconnect';
+  let creations = 0;
+  const proxy = createServer(async (req, res) => {
+    if (req.method === 'GET') {
+      req.resume();
+      if (behavior === 'disconnect') return res.destroy();
+      res.writeHead(behavior === 'error' ? 500 : behavior === 'redirect' ? 307 : 200, { Location: `${f.base}/v1/docs` });
+      return res.end(behavior === 'invalid' ? JSON.stringify({ status: token }) : token);
+    }
+    creations++;
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const upstream = await fetch(`${f.base}${req.url}`, { method: 'POST', headers: { Authorization: req.headers.authorization }, body: Buffer.concat(chunks) });
+    res.writeHead(upstream.status);
+    res.end(await upstream.text());
+  });
+  const port = await listen(proxy);
+  t.after(() => new Promise((resolve) => proxy.close(resolve)));
+  const c = await companion(t, { ...f.env, SCRIBBLESHOT_MCP_PORT: String(port) });
+  const ids = [];
+  for (behavior of ['disconnect', 'error', 'redirect', 'invalid']) {
+    const result = await c.call('scribbleshot_send_image', { path: f.image });
+    assert.notEqual(result.isError, true);
+    assert.equal(result.structuredContent.tabletDelivery, 'unknown');
+    ids.push(result.structuredContent.document.id);
+    assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+  }
+  assert.equal(creations, 4, 'delivery failure never retries creation');
+  assert.deepEqual((await f.docs()).map((doc) => doc.id).sort(), ids.sort());
 });

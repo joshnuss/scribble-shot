@@ -1,6 +1,14 @@
 allprojects {
     repositories {
         google()
+        // Use the same Central mirror as Robolectric's SDK resolver: the
+        // native runtime jar also hits Central's shared-CI rate limit.
+        exclusiveContent {
+            forRepository {
+                maven("https://maven-central.storage-download.googleapis.com/maven2")
+            }
+            filter { includeGroup("org.robolectric") }
+        }
         mavenCentral()
     }
 }

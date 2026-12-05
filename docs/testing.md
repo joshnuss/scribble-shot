@@ -41,7 +41,9 @@ in your desktop's keyboard settings; the app does not register global keys itsel
 invoke the UI executable, not just start an already-running systemd service. The desktop icon is
 provided at `ui/data/scribbleshot.png`.
 
-`doctor` reports capture and clipboard helpers. X11 testing used `scrot` and `xclip`. Wayland needs
+`doctor` reports capture and clipboard helpers. X11 capture uses tools such as `scrot`; clipboard
+writes are served by the daemon, while clipboard import still needs `xclip`. Keep the daemon running
+after copying (the editor window may be closed). Wayland needs
 appropriate tools for its compositor (for example Spectacle, or grim/slurp and wl-clipboard); it is
 not verified by the X11 tests. Run both programs as your normal desktop user, not with sudo.
 
@@ -97,13 +99,17 @@ and ScribbleShot reported connected. Do not share pairing tokens, private screen
 
 ## Editor controls
 
-- Tap a tool once to select it. Long-press Pen, Marker, or Highlighter, or use the sliders icon,
-  to open its thickness slider and live stroke preview. Each brush remembers its own thickness.
+- Each tap on Pen, Marker, or Highlighter selects it and opens its slim anchored thickness slider
+  and live preview. Changes apply immediately, with no Apply step. It hides after two seconds idle
+  and stays open while dragging. Each brush remembers its own thickness.
   The eraser removes whole strokes; it has no thickness setting.
 - Five quick colors rank by completed local stroke count, with stable ties. Undo does not subtract
-  usage. **More colors** offers 42 presets, HSV sliders, and hex input. Its separate Recent colors
+  usage. **More colors** offers an immediate color wheel and 42 presets; HSV sliders and hex input
+  are under Advanced. Its separate Recent colors
   section lists the last ten distinct selected/used colors, newest first. Preferences persist on
   this device and do not change the other device's palette.
+- Desktop trackpad pan/pinch works while drawing tools are selected; Ctrl-scroll zooms around the
+  pointer. Finger and stylus drawing remain unchanged.
 - Tablet **Hide controls** collapses tabs, toolbar, and status together. The visible lower-left
   **Show controls** button restores them.
 - Copy shows **Copying…** while awaiting the desktop, then a checkmark and **Copied** for two seconds

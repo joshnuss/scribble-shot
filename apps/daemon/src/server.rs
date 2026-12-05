@@ -1,13 +1,13 @@
 //! One authority: apply, persist, and broadcast under the same lock.
-use std::{collections::HashMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use axum::{Router, Json, body::Bytes, extract::{State, Path, Query, DefaultBodyLimit, WebSocketUpgrade, ws::{Message, WebSocket}}, http::{HeaderMap, StatusCode, header}, response::{Response, IntoResponse}, routing::{get, post}};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use crate::{config::{self, Config, Paths, Device}, model::{Op, Outcome}, protocol::{ClientMsg, ServerMsg, DocSummary, PROTOCOL_VERSION, valid_id, parse_color}, store::{Store, normalize_image, MAX_UPLOAD_BYTES}, os, render};
 
 type Error = (StatusCode, String);
-struct Peer { client_id: String, device_name: String, tx: mpsc::Sender<String> }
+struct Peer { client_id: String, device_name: String, device_id: Option<String>, tx: mpsc::Sender<String> }
 struct Pairing { code: String, expires: Instant, failures: u8 }
 pub struct AppState {
     pub paths: Paths,
@@ -17,6 +17,8 @@ pub struct AppState {
     peers: Mutex<HashMap<String, Peer>>,
     devices: Mutex<Vec<Device>>,
     pairing: Mutex<Option<Pairing>>,
+    opened: Mutex<HashMap<String, HashSet<String>>>,
+    delivery_changed: Notify,
 }
 impl AppState {
     pub fn new(paths: Paths, config: Config) -> std::io::Result<Arc<Self>> {
@@ -26,6 +28,7 @@ impl AppState {
             local_token: config::local_token(&paths)?, server_id: config::server_id(&paths)?,
             devices: Mutex::new(config::load_devices(&paths)), paths,
             store: Mutex::new(store), peers: Mutex::new(HashMap::new()), pairing: Mutex::new(None),
+            opened: Mutex::new(HashMap::new()), delivery_changed: Notify::new(),
         }))
     }
     fn authorize(&self, headers: &HeaderMap, local: bool) -> Result<(), Error> {
@@ -42,18 +45,26 @@ impl AppState {
     fn broadcast(&self, msg: &ServerMsg, except: Option<&str>) {
         let text = serde_json::to_string(msg).unwrap();
         self.peers.lock().unwrap().retain(|id, peer| Some(id.as_str()) == except || peer.tx.try_send(text.clone()).is_ok());
+        self.delivery_changed.notify_waiters();
     }
     fn send(&self, conn: &str, msg: ServerMsg) {
         let mut peers = self.peers.lock().unwrap();
         if peers.get(conn).is_some_and(|p| p.tx.try_send(serde_json::to_string(&msg).unwrap()).is_err()) {
             peers.remove(conn);
+            self.delivery_changed.notify_waiters();
         }
     }
     pub fn add_document(&self, title: &str, bytes: &[u8]) -> Result<DocSummary, String> {
+        self.add_document_with_origin(title, bytes, None)
+    }
+    fn add_document_with_origin(&self, title: &str, bytes: &[u8], origin: Option<String>) -> Result<DocSummary, String> {
         let (png, w, h) = normalize_image(bytes)?;
         let mut store = self.store.lock().unwrap();
         let doc = store.create(title, &png, w, h).map_err(|e| e.to_string())?.snapshot();
-        self.broadcast(&ServerMsg::DocAdded { document: doc.clone() }, None);
+        if origin.as_deref() == Some("mcp") {
+            self.opened.lock().unwrap().insert(doc.summary.id.clone(), HashSet::new());
+        }
+        self.broadcast(&ServerMsg::DocAdded { document: doc.clone(), origin }, None);
         tracing::info!(doc = %doc.summary.id, "document opened");
         Ok(doc.summary)
     }
@@ -94,6 +105,7 @@ pub fn router(s: Arc<AppState>) -> Router {
         .route("/v1/docs/from-clipboard", post(paste))
         .route("/v1/capture", post(capture))
         .route("/v1/docs/{id}/image", get(image))
+        .route("/v1/docs/{id}/delivery", get(delivery))
         .route("/v1/docs/{id}/export.png", get(export_image))
         .route("/v1/ws", get(ws))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)).with_state(s)
@@ -135,28 +147,70 @@ async fn list(State(s): State<Arc<AppState>>, h: HeaderMap) -> Result<Json<Vec<D
     Ok(Json(s.store.lock().unwrap().open_docs().iter().map(|d| d.summary.clone()).collect()))
 }
 #[derive(Deserialize)]
-struct Title { title: Option<String> }
-async fn open(s: Arc<AppState>, title: String, bytes: Vec<u8>) -> Result<Response, Error> {
-    let doc = tokio::task::spawn_blocking(move || s.add_document(&title, &bytes)).await
+#[serde(rename_all = "camelCase")]
+struct DeliveryQuery { device_id: Option<String>, wait_ms: Option<u64> }
+async fn delivery(State(s): State<Arc<AppState>>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<DeliveryQuery>) -> Result<Json<serde_json::Value>, Error> {
+    s.authorize(&h, true)?;
+    let device_id = {
+        let devices = s.devices.lock().unwrap();
+        match q.device_id {
+            Some(id) if devices.iter().any(|d| d.device_id == id) => id,
+            Some(_) => return Ok(Json(serde_json::json!({"status":"unknown","reason":"unknown_device"}))),
+            None if devices.is_empty() => return Ok(Json(serde_json::json!({"status":"offline","reason":"no_paired_device"}))),
+            None if devices.len() == 1 => devices[0].device_id.clone(),
+            None => return Ok(Json(serde_json::json!({"status":"unknown","reason":"multiple_paired_devices"}))),
+        }
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(q.wait_ms.unwrap_or(10_000).min(30_000));
+    loop {
+        // Register before checking state, so an acknowledgement/disconnect cannot be lost.
+        let changed = s.delivery_changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let status = {
+            let store = s.store.lock().unwrap();
+            let opened = s.opened.lock().unwrap();
+            if !store.docs.get(&id).is_some_and(|d| !d.closed) || !opened.contains_key(&id) {
+                Some("unknown")
+            } else if opened[&id].contains(&device_id) {
+                Some("opened")
+            } else if !s.peers.lock().unwrap().values().any(|p| p.device_id.as_ref() == Some(&device_id)) {
+                Some("offline")
+            } else if tokio::time::Instant::now() >= deadline {
+                Some("timeout")
+            } else {
+                None
+            }
+        };
+        if let Some(status) = status {
+            return Ok(Json(serde_json::json!({"status":status,"deviceId":device_id})));
+        }
+        let _ = tokio::time::timeout_at(deadline, changed).await;
+    }
+}
+#[derive(Deserialize)]
+struct Title { title: Option<String>, origin: Option<String> }
+async fn open(s: Arc<AppState>, title: String, bytes: Vec<u8>, origin: Option<String>) -> Result<Response, Error> {
+    let doc = tokio::task::spawn_blocking(move || s.add_document_with_origin(&title, &bytes, origin)).await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     Ok((StatusCode::CREATED, Json(doc)).into_response())
 }
 async fn upload(State(s): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Title>, bytes: Bytes) -> Result<Response, Error> {
-    s.authorize(&h, false)?; open(s, q.title.unwrap_or_else(|| "Image".into()), bytes.to_vec()).await
+    s.authorize(&h, false)?; open(s, q.title.unwrap_or_else(|| "Image".into()), bytes.to_vec(), q.origin).await
 }
 async fn paste(State(s): State<Arc<AppState>>, h: HeaderMap) -> Result<Response, Error> {
     s.authorize(&h, true)?;
     let bytes = tokio::task::spawn_blocking(os::clipboard_read_image).await.unwrap().map_err(|e| (StatusCode::BAD_REQUEST,e))?;
-    open(s, "Pasted image".into(), bytes).await
+    open(s, "Pasted image".into(), bytes, None).await
 }
 #[derive(Deserialize)]
-struct Capture { mode: String, #[serde(default)] delay: u64, #[serde(default)] pointer: bool }
+struct Capture { mode: String, #[serde(default)] delay: u64, #[serde(default)] pointer: bool, origin: Option<String> }
 async fn capture(State(s): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Capture>) -> Result<Response, Error> {
     s.authorize(&h, true)?;
     let mode = q.mode.parse().map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let bytes = tokio::task::spawn_blocking(move || os::capture(mode, q.delay, q.pointer)).await.unwrap().map_err(|e| (StatusCode::BAD_REQUEST,e))?;
-    open(s, "Screenshot".into(), bytes).await
+    open(s, "Screenshot".into(), bytes, q.origin).await
 }
 async fn image(State(s): State<Arc<AppState>>, h: HeaderMap, Path(id): Path<String>) -> Result<Response, Error> {
     s.authorize(&h, false)?;
@@ -186,9 +240,13 @@ async fn export_image(State(s): State<Arc<AppState>>, h: HeaderMap, Path(id): Pa
 }
 async fn ws(State(s): State<Arc<AppState>>, h: HeaderMap, ws: WebSocketUpgrade) -> Result<Response, Error> {
     s.authorize(&h,false)?;
-    Ok(ws.max_message_size(1<<20).on_upgrade(move |socket| connection(s,socket)))
+    // Identity comes from pairing authentication, never from the caller's hello labels.
+    let hash = h.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).map(|token| config::sha256_hex(token.as_bytes()));
+    let device_id = s.devices.lock().unwrap().iter().find(|d| Some(&d.token_sha256) == hash.as_ref()).map(|d| d.device_id.clone());
+    Ok(ws.max_message_size(1<<20).on_upgrade(move |socket| connection(s,socket,device_id)))
 }
-async fn connection(s: Arc<AppState>, mut socket: WebSocket) {
+async fn connection(s: Arc<AppState>, mut socket: WebSocket, device_id: Option<String>) {
     let Some(Ok(Message::Text(t))) = tokio::time::timeout(Duration::from_secs(10),socket.recv()).await.ok().flatten() else { return; };
     let Ok(ClientMsg::Hello { protocol, client_id, device_name }) = serde_json::from_str(&t) else { return; };
     if protocol != PROTOCOL_VERSION || !valid_id(&client_id) { return; }
@@ -198,7 +256,8 @@ async fn connection(s: Arc<AppState>, mut socket: WebSocket) {
         let store = s.store.lock().unwrap();
         let msg = ServerMsg::Welcome { protocol, client_id: client_id.clone(), server_id: s.server_id.clone(), documents: store.open_docs().iter().map(|d| d.snapshot()).collect() };
         tx.try_send(serde_json::to_string(&msg).unwrap()).unwrap();
-        s.peers.lock().unwrap().insert(conn.clone(), Peer { client_id: client_id.clone(), device_name: device_name.unwrap_or_default(), tx });
+        s.peers.lock().unwrap().insert(conn.clone(), Peer { client_id: client_id.clone(), device_name: device_name.unwrap_or_default(), device_id, tx });
+        s.delivery_changed.notify_waiters();
     }
     let (mut sink, mut stream) = socket.split();
     let mut tick = tokio::time::interval(Duration::from_secs(30));
@@ -236,6 +295,14 @@ async fn connection(s: Arc<AppState>, mut socket: WebSocket) {
 }
 fn handle(s: &Arc<AppState>, conn: &str, client: &str, msg: ClientMsg) {
     match msg {
+        ClientMsg::DocOpened { doc_id } => {
+            let device_id = s.peers.lock().unwrap().get(conn).and_then(|p| p.device_id.clone());
+            if let Some(device_id) = device_id
+                && let Some(opened) = s.opened.lock().unwrap().get_mut(&doc_id) {
+                    opened.insert(device_id);
+                    s.delivery_changed.notify_waiters();
+                }
+        }
         ClientMsg::AddStroke { doc_id, op_id, stroke } => s.apply(conn,client,doc_id,op_id,Op::AddStroke(stroke)),
         ClientMsg::Erase { doc_id, op_id, stroke_ids } => s.apply(conn,client,doc_id,op_id,Op::Erase(stroke_ids)),
         ClientMsg::Undo { doc_id, op_id } => s.apply(conn,client,doc_id,op_id,Op::Undo),

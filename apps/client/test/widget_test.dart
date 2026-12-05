@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:scribbleshot/canvas.dart';
@@ -127,6 +128,86 @@ void main() {
         hasLength(4),
         reason: 'Finger drawing resumes without a mode switch',
       );
+
+      // A trackpad gesture navigates even with Pen selected, without drawing.
+      final trackpad = await tester.createGesture(
+        pointer: 7,
+        kind: PointerDeviceKind.trackpad,
+      );
+      await trackpad.panZoomStart(const Offset(300, 220));
+      await trackpad.panZoomUpdate(
+        const Offset(300, 220),
+        pan: const Offset(20, -10),
+        scale: 1.25,
+      );
+      await trackpad.panZoomUpdate(
+        const Offset(300, 220),
+        pan: const Offset(45, -30),
+        scale: 1.5,
+      );
+      await trackpad.panZoomEnd();
+      await tester.pump();
+      expect(strokes, hasLength(4));
+      // Initial offset (24,112), scale 3.76 become (-69,28), scale 5.64.
+      final zoomed = await tester.startGesture(
+        const Offset(382.2, 253.6),
+        kind: PointerDeviceKind.mouse,
+      );
+      await zoomed.moveTo(const Offset(607.8, 366.4));
+      await zoomed.up();
+      await tester.pump();
+      expect(strokes.last.points.first.x, closeTo(80, .001));
+      expect(strokes.last.points.first.y, closeTo(40, .001));
+      expect(strokes.last.points.last.x, closeTo(120, .001));
+      expect(strokes.last.points.last.y, closeTo(60, .001));
+      expect(strokes.last.width, closeTo(8 / 5.64, .001));
+
+      await tester.tap(find.byTooltip('Fit image'));
+      await tester.pump();
+      // X11 can report two-finger scrolling as ordinary mouse scroll events.
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(
+          position: Offset(300, 220),
+          scrollDelta: Offset(60, -20),
+        ),
+      );
+      await tester.pump();
+      final panned = await tester.startGesture(
+        const Offset(152, 226),
+        kind: PointerDeviceKind.mouse,
+      );
+      await panned.moveTo(const Offset(528, 414));
+      await panned.up();
+      await tester.pump();
+      expect(strokes, hasLength(6));
+      expect(strokes.last.points.first.x, closeTo(50, .001));
+      expect(strokes.last.points.first.y, closeTo(25, .001));
+      expect(strokes.last.points.last.x, closeTo(150, .001));
+      expect(strokes.last.points.last.y, closeTo(75, .001));
+      await tester.tap(find.byTooltip('Fit image'));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(
+          position: Offset(300, 220),
+          scrollDelta: Offset(0, -138.629436111989),
+        ),
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      // Ctrl-wheel doubles scale about (300,220), rather than panning.
+      final wheelZoomed = await tester.startGesture(
+        const Offset(124, 192),
+        kind: PointerDeviceKind.mouse,
+      );
+      await wheelZoomed.moveTo(const Offset(349.6, 380));
+      await wheelZoomed.up();
+      await tester.pump();
+      expect(strokes, hasLength(7));
+      expect(strokes.last.points.first.x, closeTo(50, .001));
+      expect(strokes.last.points.first.y, closeTo(25, .001));
+      expect(strokes.last.points.last.x, closeTo(80, .001));
+      expect(strokes.last.points.last.y, closeTo(50, .001));
       expect(tester.takeException(), isNull);
     },
   );

@@ -55,13 +55,14 @@ void main() {
         await tester.binding.setSurfaceSize(null);
       });
 
-      late ConnectionSettings settings;
+      late ConnectionSettings settings, tabletSettings;
       await tester.runAsync(() async {
         temporary = await Directory.systemTemp.createTemp(
           'scribbleshot-workspace-',
         );
-        // Gate the external clipboard helper so success cannot precede its acknowledgement.
-        final helper = File('${temporary!.path}/helpers/xclip');
+        // Gate the Wayland helper so success cannot precede its acknowledgement.
+        // X11 protocol behavior is covered separately against a real X server.
+        final helper = File('${temporary!.path}/helpers/wl-copy');
         await helper.parent.create();
         await helper.writeAsString(r'''#!/bin/sh
 cat > "$SCRIBBLESHOT_TEST_CLIPBOARD"
@@ -86,12 +87,12 @@ done
           environment: {
             ...Platform.environment,
             'SCRIBBLESHOT_HOME': '${temporary!.path}/daemon',
-            'DISPLAY': ':clipboard-test',
+            'WAYLAND_DISPLAY': 'clipboard-test',
             'PATH': '${helper.parent.path}:${Platform.environment['PATH']}',
             'SCRIBBLESHOT_TEST_CLIPBOARD': '${temporary!.path}/clipboard.png',
             'SCRIBBLESHOT_TEST_ACK': '${temporary!.path}/clipboard-ack',
             'SCRIBBLESHOT_TEST_FAIL': '${temporary!.path}/clipboard-fail',
-          }..remove('WAYLAND_DISPLAY'),
+          },
           includeParentEnvironment: false,
         );
         unawaited(daemon!.stdout.drain<void>());
@@ -131,6 +132,31 @@ done
           deviceName: 'Test desktop',
         );
         await desktop!.connect();
+        final pairing = jsonDecode(
+          utf8.decode(await desktop!.request('POST', '/v1/pairing-codes')),
+        ) as Map<String, dynamic>;
+        final pairingHttp = HttpClient();
+        try {
+          final request = await pairingHttp.postUrl(
+            endpoint.resolve('/v1/pair'),
+          );
+          request.headers.contentType = ContentType.json;
+          request.write(
+            jsonEncode({'code': pairing['code'], 'deviceName': 'Test tablet'}),
+          );
+          final response = await request.close();
+          expect(response.statusCode, 200);
+          final paired = jsonDecode(
+            await utf8.decoder.bind(response).join(),
+          ) as Map<String, dynamic>;
+          tabletSettings = ConnectionSettings(
+            endpoint,
+            paired['token'] as String,
+            settings.directory,
+          );
+        } finally {
+          pairingHttp.close(force: true);
+        }
       });
 
       final captureDir = Platform.environment['SCRIBBLESHOT_CAPTURE_DIR'];
@@ -152,7 +178,7 @@ done
       await tester.pumpWidget(
         RepaintBoundary(
           key: boundary,
-          child: ScribbleShotApp(connection: settings),
+          child: ScribbleShotApp(connection: tabletSettings),
         ),
       );
 
@@ -167,7 +193,7 @@ done
         fail('UI did not reach the expected state');
       }
 
-      Future<String> import(String title) async {
+      Future<String> import(String title, {bool mcp = false}) async {
         return (await tester.runAsync(() async {
           final fixture = Platform.environment['SCRIBBLESHOT_IMAGE_FIXTURE'];
           final bytes = fixture == null
@@ -180,7 +206,7 @@ done
               await desktop!.request(
                 'POST',
                 '/v1/docs',
-                query: {'title': title},
+                query: {'title': title, if (mcp) 'origin': 'mcp'},
                 body: bytes,
               ),
             ),
@@ -329,7 +355,14 @@ done
       );
       await tester.tap(find.text('Another screenshot'));
       await tester.pump();
-      await tester.pump(const Duration(seconds: 31));
+      // Advance the UI timeout while letting the real peer answer heartbeat
+      // pings; a single 31s fake-clock jump also times out the real socket.
+      for (var second = 0; second < 31; second++) {
+        await tester.pump(const Duration(seconds: 1));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
       expect(find.text('Retry copy'), findsOneWidget);
       expect(find.text('Copied'), findsNothing);
       await tester.runAsync(
@@ -380,21 +413,33 @@ done
       expect(
         find.byType(AlertDialog),
         findsNothing,
-        reason: 'Ordinary tool selection stays single-tap',
+        reason: 'Thickness stays in an anchored strip, not a modal',
       );
+      expect(find.byKey(const ValueKey('brush-thickness')), findsOneWidget);
       expect(
         tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).tool,
         EditorTool.marker,
       );
-      await tester.longPress(find.byTooltip('Pen'));
+      await tester.tap(find.byTooltip('Pen'));
       await tester.pumpAndSettle();
-      expect(find.text('Pen settings'), findsOneWidget);
-      await tester.drag(find.byType(Slider), const Offset(1000, 0));
+      final slider = tester.getRect(find.byType(Slider));
+      final adjustment = await tester.startGesture(slider.center);
+      await tester.pump(const Duration(seconds: 3));
+      expect(
+        find.byType(Slider),
+        findsOneWidget,
+        reason: 'Never dismiss during a held drag',
+      );
+      await adjustment.moveTo(slider.centerRight);
+      await adjustment.up();
       await tester.pumpAndSettle();
-      expect(find.text('Thickness · 32 px'), findsOneWidget);
+      expect(find.text('32 px'), findsOneWidget);
       await capture('tablet-tool-settings');
-      await tester.tap(find.text('Done'));
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(find.byType(Slider), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 600));
       await tester.pumpAndSettle();
+      expect(find.byType(Slider), findsNothing);
       await tester.tap(find.byTooltip('Marker'));
       await tester.pump();
       expect(
@@ -410,10 +455,14 @@ done
 
       await tester.tap(find.byTooltip('More colors'));
       await tester.pumpAndSettle();
+      await capture('tablet-color-wheel');
+      await tester.tap(find.text('Advanced'));
+      await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '#168a72');
       await tester.pumpAndSettle();
       await capture('tablet-color-picker');
-      await tester.tap(find.text('Apply'));
+      expect(find.text('Apply'), findsNothing);
+      await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<AnnotationCanvas>(find.byType(AnnotationCanvas)).color,
@@ -536,10 +585,97 @@ done
       await tester.pumpAndSettle();
       expect(desktop!.documents.keys, containsAll([first, second, third]));
 
+      final priorStrokes = desktop!
+          .visibleStrokes(second)
+          .map((s) => s.id)
+          .toList();
+      final delivered = await import('MCP delivery', mcp: true);
+      await until(
+        () =>
+            find.byType(AnnotationCanvas).evaluate().isNotEmpty &&
+            tester
+                    .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+                    .document
+                    .id ==
+                delivered,
+      );
+      String? deliveryStatus;
+      for (
+        var attempt = 0;
+        attempt < 30 && deliveryStatus != 'opened';
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+        deliveryStatus = await tester.runAsync(() async {
+          final result = jsonDecode(
+            utf8.decode(
+              await desktop!.request(
+                'GET',
+                '/v1/docs/$delivered/delivery',
+                query: {'waitMs': '0'},
+              ),
+            ),
+          ) as Map<String, dynamic>;
+          return result['status'] as String;
+        });
+      }
+      expect(
+        deliveryStatus,
+        'opened',
+        reason: 'Receipt requires the tablet to render the new image',
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final newest = await import('Newest MCP delivery', mcp: true);
+      await until(() => notifications.contains(newest));
+      await tester.runAsync(() async {
+        final delivery = jsonDecode(
+          utf8.decode(
+            await desktop!.request(
+              'GET',
+              '/v1/docs/$newest/delivery',
+              query: {'waitMs': '0'},
+            ),
+          ),
+        ) as Map<String, dynamic>;
+        expect(
+          delivery['status'],
+          'timeout',
+          reason: 'Background metadata receipt must not claim opened',
+        );
+      });
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await until(
+        () =>
+            find.byType(AnnotationCanvas).evaluate().isNotEmpty &&
+            tester
+                    .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+                    .document
+                    .id ==
+                newest,
+      );
+      await tester.tap(find.text('Another screenshot'));
+      await until(
+        () =>
+            find.byType(AnnotationCanvas).evaluate().isNotEmpty &&
+            tester
+                    .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+                    .document
+                    .id ==
+                second,
+      );
+      expect(
+        desktop!.visibleStrokes(second).map((s) => s.id).toList(),
+        priorStrokes,
+      );
+
       const windowChannel = MethodChannel('com.scribbleshot/window');
+      final windowCalls = <String>[];
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         windowChannel,
-        (_) async => null,
+        (call) async {
+          windowCalls.add(call.method);
+          return null;
+        },
       );
       addTearDown(
         () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -547,6 +683,7 @@ done
           null,
         ),
       );
+      await tester.pumpWidget(const SizedBox());
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
       await tester.binding.setSurfaceSize(const Size(1080, 720));
       await tester.pumpWidget(
@@ -555,12 +692,19 @@ done
           child: ScribbleShotApp(connection: settings),
         ),
       );
-      await tester.tap(find.byTooltip('New screenshot'));
+      await until(() => find.text('Take Screenshot').evaluate().isNotEmpty);
       // Match the resize performed by the native window bridge.
       await tester.binding.setSurfaceSize(const Size(520, 440));
       await tester.pumpAndSettle();
       expect(find.text('Take Screenshot'), findsOneWidget);
       expect(find.text('Capture Area'), findsOneWidget);
+      windowCalls.clear();
+      final headless = await import('Desktop stays hidden', mcp: true);
+      await until(() => desktop!.documents.containsKey(headless));
+      await tester.pumpAndSettle();
+      expect(find.text('Take Screenshot'), findsOneWidget);
+      expect(windowCalls, isNot(contains('editor')));
+      expect(windowCalls, isNot(contains('show')));
       expect(
         tester
             .widget<IconButton>(
@@ -614,8 +758,18 @@ done
       expect(find.text('Pair tablet'), findsOneWidget);
       await tester.tap(find.text('Back to editor'));
       await tester.binding.setSurfaceSize(const Size(1080, 720));
-      await tester.pumpAndSettle();
+      await until(() => find.byType(AnnotationCanvas).evaluate().isNotEmpty);
       expect(find.byType(AnnotationCanvas), findsOneWidget);
+      await tester.tap(find.text('Another screenshot'));
+      await until(
+        () =>
+            find.byType(AnnotationCanvas).evaluate().isNotEmpty &&
+            tester
+                    .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+                    .document
+                    .id ==
+                second,
+      );
 
       // A launcher activation returns to capture without losing the active session.
       unawaited(

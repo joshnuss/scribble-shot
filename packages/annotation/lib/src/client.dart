@@ -173,6 +173,28 @@ final class SyncClient {
     _notify();
   }
 
+  // Transport interruptions are represented by connection state, not a snackbar
+  // for every retry. Upgrade/authentication and protocol failures remain visible.
+  bool _transient(Object error) =>
+      error is TimeoutException ||
+      error is SocketException ||
+      // dart:io also wraps connection loss during the upgrade in HttpException.
+      // Do not hide malformed HTTP responses or other protocol failures.
+      (error is HttpException &&
+          [
+            'Connection closed',
+            'Connection reset',
+            'Connection timed out',
+            'Socket closed',
+            'Broken pipe',
+          ].any(error.message.startsWith)) ||
+      (error is WebSocketException &&
+          (error.httpStatusCode == 408 ||
+              error.httpStatusCode == 429 ||
+              (error.httpStatusCode != null &&
+                  error.httpStatusCode! >= 500 &&
+                  error.httpStatusCode! <= 599)));
+
   Future<void> connect() {
     if (_disposed) return Future.error(StateError('Client disposed'));
     _wanted = true;
@@ -182,9 +204,21 @@ final class SyncClient {
     });
   }
 
+  /// Replace a possibly stale socket immediately after returning from sleep.
+  /// Explicit disconnects and actionable failures stay stopped until connect().
+  /// Documents and durable pending operations are retained and replayed normally.
+  Future<void> resume() async {
+    if (!_wanted || _disposed) return;
+    _retrySeconds = 1;
+    _lost(_epoch);
+    await _connecting?.catchError((Object _) {});
+    if (_wanted && !_disposed) await connect();
+  }
+
   Future<void> _connect() async {
     _retry?.cancel();
     final epoch = ++_epoch;
+    final ready = _ready = Completer<void>();
     _state = ConnectionState.connecting;
     _notify();
     try {
@@ -203,11 +237,20 @@ final class SyncClient {
           if (epoch != _epoch || _disposed) unawaited(socket.close());
         }, onError: (Object _, StackTrace __) {}),
       );
-      final socket = await opening.timeout(const Duration(seconds: 10));
+      // Listen for cancellation even during the HTTP upgrade, so resume and
+      // disconnect do not have to wait for an old attempt's timeout.
+      final socket = await Future.any<WebSocket>([
+        opening.timeout(const Duration(seconds: 10)),
+        ready.future.then<WebSocket>(
+          (_) => throw StateError('Connection cancelled'),
+        ),
+      ]);
       if (epoch != _epoch || _disposed)
         throw StateError('Connection cancelled');
       _socket = socket;
-      _ready = Completer<void>();
+      // A half-open connection otherwise looks connected indefinitely after
+      // sleep or a network change. Dart closes it if a pong is not received.
+      socket.pingInterval = const Duration(seconds: 15);
       socket.listen(
         (frame) {
           unawaited(
@@ -218,19 +261,25 @@ final class SyncClient {
                   epoch,
                 );
             }).catchError((Object error) {
-              _report(error);
               _lost(epoch, error: error);
             }),
           );
         },
         onError: (Object error) {
-          _report(error);
           _lost(epoch, error: error);
         },
         onDone: () {
           unawaited(
             _serial(() {
-              _lost(epoch);
+              final code = socket.closeCode;
+              _lost(
+                epoch,
+                error: [1002, 1003, 1007, 1008, 1010].contains(code)
+                    ? FormatException(
+                        'Server closed connection ($code): ${socket.closeReason ?? 'protocol or pairing error'}',
+                      )
+                    : null,
+              );
             }).catchError((Object _) {}),
           );
         },
@@ -243,9 +292,8 @@ final class SyncClient {
           'deviceName': deviceName,
         }),
       );
-      await _ready!.future.timeout(const Duration(seconds: 10));
+      await ready.future.timeout(const Duration(seconds: 10));
     } catch (error) {
-      _report(error);
       _lost(epoch, error: error);
       rethrow;
     }
@@ -254,12 +302,28 @@ final class SyncClient {
   void _lost(int epoch, {Object? error}) {
     if (epoch != _epoch) return;
     _epoch++;
+    _retry?.cancel();
+    if (error != null) {
+      if (_transient(error)) {
+        lastError = 'Disconnected. Reconnecting automatically.';
+      } else {
+        _wanted = false;
+        _report(
+          error is WebSocketException &&
+                  [401, 403].contains(error.httpStatusCode)
+              ? 'Pairing is no longer authorized (HTTP ${error.httpStatusCode}). Pair this device again.'
+              : error,
+        );
+      }
+    } else if (_wanted) {
+      lastError = 'Disconnected. Reconnecting automatically.';
+    }
     final socket = _socket;
     _socket = null;
     if (socket != null) unawaited(socket.close());
     if (_ready != null && !_ready!.isCompleted)
       _ready!.completeError(
-        error ?? StateError('Connection closed before welcome'),
+        error ?? const SocketException('Connection closed before welcome'),
       );
     _state = ConnectionState.offline;
     _syncing.clear();
@@ -325,6 +389,10 @@ final class SyncClient {
       _send({'type': 'redo', 'docId': docId, 'opId': newId()});
   void closeDocument(String docId) =>
       _send({'type': 'close_doc', 'docId': docId, 'opId': newId()});
+
+  /// Sent by the tablet UI only after the selected image has rendered.
+  void documentOpened(String docId) =>
+      _send({'type': 'doc_opened', 'docId': docId});
   String copyToDesktop(String docId) {
     final id = newId();
     _send({'type': 'copy_to_clipboard', 'docId': docId, 'requestId': id});
@@ -364,6 +432,11 @@ final class SyncClient {
 
   Future<void> _receive(Map<String, dynamic> message, int epoch) async {
     final type = message['type'] as String;
+    if (type == 'error' && !connected) {
+      throw FormatException(
+        'Server rejected connection: ${message['message'] ?? message['error'] ?? 'invalid handshake'}',
+      );
+    }
     if (type != 'welcome' && !connected)
       throw const FormatException('Expected welcome before document events');
     var durable = true;
