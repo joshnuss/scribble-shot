@@ -70,6 +70,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   StreamSubscription<void>? _changes;
   StreamSubscription<Map<String, dynamic>>? _events;
   final _images = <String, Future<Uint8List>>{};
+  final _closedTabs = <String>{};
   final _address = TextEditingController(text: 'http://');
   final _code = TextEditingController();
   final _preferences = EditorPreferences();
@@ -130,12 +131,18 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         );
       }
       _images.removeWhere((id, _) => !docs.containsKey(id));
+      _closedTabs.removeWhere((id) => !docs.containsKey(id));
       if (docs.containsKey(_requestedDocument)) {
+        _closedTabs.remove(_requestedDocument);
         _active = _requestedDocument;
         _requestedDocument = null;
         _showEditor();
       }
-      if (!docs.containsKey(_active)) _active = docs.keys.firstOrNull;
+      if (!docs.containsKey(_active)) {
+        _active = docs.keys
+            .where((id) => !_closedTabs.contains(id))
+            .firstOrNull;
+      }
       setState(() {});
       _captureWhenConnected();
     });
@@ -143,7 +150,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (event['type'] == 'welcome' && initialWelcome) {
         initialWelcome = false;
         if (client.documents.isNotEmpty) {
-          _active ??= client.documents.keys.first;
+          _active ??= client.documents.keys
+              .where((id) => !_closedTabs.contains(id))
+              .firstOrNull;
           if (!_desktop) _showEditor();
         }
       } else if (event['type'] == 'doc_added') {
@@ -203,10 +212,27 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void _openDocument(String id) {
     _requestedDocument = id;
     if (_client?.documents.containsKey(id) == true) {
+      _closedTabs.remove(id);
       _active = id;
       _requestedDocument = null;
       _showEditor();
     }
+  }
+
+  void _closeTab(String id) {
+    final open = _client!.documents.keys
+        .where((id) => !_closedTabs.contains(id))
+        .toList();
+    final index = open.indexOf(id);
+    setState(() {
+      _closedTabs.add(id);
+      open.remove(id);
+      if (_active == id) {
+        _active = open.isEmpty
+            ? null
+            : open[index < open.length ? index : open.length - 1];
+      }
+    });
   }
 
   void _showEditor() {
@@ -403,14 +429,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   });
 
-  Future<void> _closeSession() async {
+  Future<void> _deleteSession() async {
     final doc = _document!;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Close this session on both devices?'),
+        title: const Text('Delete this image on both devices?'),
         content: const Text(
-          'Export anything you need first. Closing removes this session from both editors.',
+          'Export anything you need first. This removes the image and its annotations from both editors.',
         ),
         actions: [
           TextButton(
@@ -419,7 +445,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Close session'),
+            child: const Text('Delete image'),
           ),
         ],
       ),
@@ -900,25 +926,41 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
-                          for (final d in client.documents.values)
+                          for (final d in client.documents.values.where(
+                            (d) => !_closedTabs.contains(d.id),
+                          ))
                             Padding(
                               padding: const EdgeInsets.only(left: 6),
-                              child: TextButton(
-                                style: TextButton.styleFrom(
-                                  backgroundColor: d.id == _active
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: d.id == _active
                                       ? const Color(0xff514260)
                                       : null,
+                                  borderRadius: BorderRadius.circular(6),
                                 ),
-                                onPressed: () => setState(() => _active = d.id),
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 180,
-                                  ),
-                                  child: Text(
-                                    d.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          setState(() => _active = d.id),
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 180,
+                                        ),
+                                        child: Text(
+                                          d.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Close tab: ${d.title}',
+                                      onPressed: () => _closeTab(d.id),
+                                      icon: const Icon(Icons.close, size: 18),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -926,6 +968,18 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                  if (_closedTabs.isNotEmpty)
+                    PopupMenuButton<String>(
+                      tooltip: 'Closed tabs',
+                      icon: const Icon(Icons.history),
+                      onSelected: _openDocument,
+                      itemBuilder: (_) => [
+                        for (final d in client.documents.values.where(
+                          (d) => _closedTabs.contains(d.id),
+                        ))
+                          PopupMenuItem(value: d.id, child: Text(d.title)),
+                      ],
+                    ),
                   if (_desktop)
                     IconButton(
                       tooltip: 'New screenshot',
@@ -986,8 +1040,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           unawaited(_export());
                         case 'pair':
                           unawaited(_pairCode());
-                        case 'close':
-                          unawaited(_closeSession());
+                        case 'delete':
+                          unawaited(_deleteSession());
                         case 'notifications':
                           unawaited(
                             _run(() async {
@@ -1033,12 +1087,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           ),
                         ),
                       PopupMenuItem(
-                        value: 'close',
+                        value: 'delete',
                         enabled:
                             doc != null &&
                             client.connected &&
                             client.pendingCount == 0,
-                        child: const Text('Close session on both devices'),
+                        child: const Text('Delete image on both devices'),
                       ),
                     ],
                   ),
@@ -1072,19 +1126,27 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         Expanded(
           key: const ValueKey('editor-canvas'),
           child: doc == null
-              ? const Center(
+              ? Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.image_outlined,
                         size: 48,
                         color: Color(0xff777777),
                       ),
-                      SizedBox(height: 16),
-                      Text('Your screenshots will appear here'),
-                      SizedBox(height: 8),
-                      Text('Capture or open an image on your desktop.'),
+                      const SizedBox(height: 16),
+                      Text(
+                        _closedTabs.isEmpty
+                            ? 'Your screenshots will appear here'
+                            : 'No open tabs',
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _closedTabs.isEmpty
+                            ? 'Capture or open an image on your desktop.'
+                            : 'Reopen an image from Closed tabs.',
+                      ),
                     ],
                   ),
                 )

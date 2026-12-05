@@ -189,14 +189,16 @@ done
         }))!;
       }
 
-      Future<void> capture(String name) async {
+      Future<void> capture(String name, {bool hasImage = true}) async {
         if (captureDir == null) return;
-        await until(
-          () =>
-              find.byType(RawImage).evaluate().isNotEmpty &&
-              tester.renderObject<RenderImage>(find.byType(RawImage)).image !=
-                  null,
-        );
+        if (hasImage) {
+          await until(
+            () =>
+                find.byType(RawImage).evaluate().isNotEmpty &&
+                tester.renderObject<RenderImage>(find.byType(RawImage)).image !=
+                    null,
+          );
+        }
         await tester.pump();
         final render =
             boundary.currentContext!.findRenderObject()
@@ -457,6 +459,82 @@ done
             .id,
         second,
       );
+
+      // Closing tabs is local navigation, never a synchronized deletion.
+      await tester.tap(find.byTooltip('Close tab: Layout review'));
+      await tester.pumpAndSettle();
+      expect(find.text('Layout review'), findsNothing);
+      expect(
+        tester
+            .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+            .document
+            .id,
+        second,
+        reason: 'Closing an inactive tab must not change the current image',
+      );
+      await tester.tap(find.byTooltip('Close tab: Another screenshot'));
+      await until(
+        () =>
+            find.byType(AnnotationCanvas).evaluate().isNotEmpty &&
+            tester
+                    .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+                    .document
+                    .id ==
+                third,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+            .document
+            .id,
+        third,
+      );
+      await tester.tap(find.byTooltip('Close tab: Background screenshot'));
+      await tester.pumpAndSettle();
+      expect(find.text('No open tabs'), findsOneWidget);
+      expect(find.byType(AnnotationCanvas), findsNothing);
+      expect(desktop!.documents.keys, containsAll([first, second, third]));
+      expect(desktop!.visibleStrokes(second), hasLength(2));
+      await capture('tablet-tabs-closed', hasImage: false);
+
+      // A remote edit still synchronizes, but must not reopen a closed tab.
+      desktop!.undo(second);
+      await until(() => desktop!.visibleStrokes(second).length == 1);
+      await tester.pumpAndSettle();
+      expect(find.text('No open tabs'), findsOneWidget);
+      await tester.tap(find.byTooltip('Closed tabs'));
+      await tester.pumpAndSettle();
+      await capture('tablet-tabs-reopen-menu', hasImage: false);
+      await tester.tap(find.text('Another screenshot'));
+      await until(() => find.byType(AnnotationCanvas).evaluate().isNotEmpty);
+      expect(
+        tester
+            .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+            .document
+            .id,
+        second,
+      );
+      await until(
+        () =>
+            tester
+                .widget<AnnotationCanvas>(find.byType(AnnotationCanvas))
+                .strokes
+                .length ==
+            1,
+      );
+      await tester.tap(find.byTooltip('Redo'));
+      await until(() => desktop!.visibleStrokes(second).length == 2);
+      await tester.pumpAndSettle();
+      await capture('tablet-tab-reopened');
+      await tester.tap(find.byTooltip('Session actions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Delete image on both devices'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete this image on both devices?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(desktop!.documents.keys, containsAll([first, second, third]));
 
       const windowChannel = MethodChannel('com.scribbleshot/window');
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
